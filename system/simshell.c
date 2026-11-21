@@ -94,7 +94,7 @@ static void prompt(void) {
 
 /* ── builtins ──────────────────────────────────────────────────────────── */
 static void builtin_help(void) {
-    outs("builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot exit\n");
+    outs("builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot poweroff exit\n");
     outs("anything else is exec'd from the embedded images:\n");
     outs("  init elf_test ipc_test fork_test calc srv_test lifecycle\n");
     outs("  vfs_test mm_test malloc_test dynamic_test\n");
@@ -111,7 +111,11 @@ static int set_path(char *arg) {
 }
 
 static void builtin_power(char *cmd) {
-    say_err(cmd, "ACPI power control is not supported yet");
+    long r;
+    if (seq(cmd, "reboot")) r = sys_reboot();
+    else if (seq(cmd, "shutdown")) r = sys_shutdown();
+    else r = sys_poweroff();
+    if (r < 0) say_err(cmd, "power syscall denied or unavailable");
 }
 
 static void builtin_echo(char *arg) {

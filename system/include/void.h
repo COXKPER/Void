@@ -24,6 +24,9 @@
 #define SYS_sched_yield 24
 #define SYS_getpid      39
 #define SYS_time       201
+#define SYS_poweroff 518
+#define SYS_shutdown 519
+#define SYS_reboot 517
 #define SYS_execve      59
 #define SYS_exit        60
 #define SYS_wait4       61
@@ -109,6 +112,10 @@ static inline long syscall6(long num, long a0, long a1, long a2,
                      : "rcx", "r11", "memory");
     return ret;
 }
+
+static inline long sys_reboot(void) { return syscall0(SYS_reboot); }
+static inline long sys_poweroff(void) { return syscall0(SYS_poweroff); }
+static inline long sys_shutdown(void) { return syscall0(SYS_shutdown); }
 
 static inline long sys_void_info(void) {
     return syscall0(SYS_void_info);

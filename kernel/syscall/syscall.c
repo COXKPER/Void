@@ -18,6 +18,8 @@
 #include <dev/console.h>
 #include <void/fb.h>
 #include <void/boot.h>
+#include <void/acpi.h>
+#include <void/power.h>
 #include <dev/rtc.h>
 #include <void/voidfs.h>
 #include <ipc/ipc.h>
@@ -342,6 +344,13 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
     uint64_t nr  = frame->rax;
 
     switch (nr) {
+    case SYS_reboot:
+    case SYS_poweroff:
+    case SYS_shutdown:
+        if (!p || p->pid == 0) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        if (nr == SYS_reboot) x86_reboot();
+        acpi_poweroff();
+
     case SYS_read:
         frame->rax = (uint64_t)sys_read(p, (int32_t)frame->rdi,
                                        frame->rsi, frame->rdx);
