@@ -143,6 +143,18 @@ int main(void) {
           cwd[0] == '/' && cwd[1] == 'e' && cwd[2] == 't' && cwd[3] == 'c' &&
           cwd[4] == '\0');
 
+    long devcd = sys_chdir("/Devices");
+    check("chdir Devices alias", 18, devcd, "0", devcd == 0);
+    long devcwd = sys_getcwd(cwd, sizeof(cwd));
+    check("Devices canonical cwd", 21, devcwd, "/dev", devcwd == 4 &&
+          cwd[0] == '/' && cwd[1] == 'd' && cwd[2] == 'e' && cwd[3] == 'v' &&
+          cwd[4] == '\0');
+    long missing_dev = sys_open("/Devices/serial", O_RDONLY);
+    check("Devices unknown node", 21, missing_dev, "-2", missing_dev == -2);
+
+    long restore_cwd = sys_chdir("/etc");
+    check("restore cwd", 11, restore_cwd, "0", restore_cwd == 0);
+
     /* relative resolution against cwd: open "version.txt" from /etc */
     long vfd = sys_open("version.txt", O_RDONLY);
     check("open rel", 8, vfd, ">=3", vfd >= 3);

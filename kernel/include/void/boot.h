@@ -71,6 +71,21 @@ typedef struct {
     uint64_t total_usable_memory;
 } boot_info_t;
 
+/* User ABI for SYS_mem_info. All byte counts describe page-aligned ranges. */
+typedef struct {
+    uint64_t usable_bytes;
+    uint64_t free_bytes;
+    uint64_t managed_bytes;
+} void_mem_info_t;
+
+/* User ABI for SYS_fs_info. */
+typedef struct {
+    uint64_t initrd_archive_bytes;
+    uint64_t vfs_file_bytes;
+    uint32_t flags; /* bit 0: voidfs mounted, bit 1: initrd mounted */
+    uint32_t reserved;
+} void_fs_info_t;
+
 /* ── global singleton ─────────────────────────────────────────────────── */
 extern boot_info_t g_boot;
 

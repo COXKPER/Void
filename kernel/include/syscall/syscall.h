@@ -57,6 +57,8 @@ typedef struct process process_t;
 #define SYS_void_info           512   /* Returns Void kernel/ABI version */
 #define SYS_fb_info             513   /* Validated framebuffer metadata */
 #define SYS_fb_fill             514   /* Clipped RGB rectangle */
+#define SYS_mem_info            515   /* PMM free/usable/managed bytes */
+#define SYS_fs_info             516   /* Read-only VFS/initrd summary */
 #define VOID_ABI_VERSION        1
 
 /* ── errno values (negated on return, POSIX names) ───────────────────── */

@@ -10,8 +10,9 @@
 /* ── bitmap state ────────────────────────────────────────────────────── */
 static uint8_t *bitmap;         /* virtual address (HHDM-mapped) */
 static uint64_t bitmap_size;    /* bytes */
-static uint64_t total_frames;   /* total frames the bitmap tracks */
-static uint64_t free_frames;    /* currently free */
+static uint64_t total_frames;   /* addressable frames covered by bitmap */
+static uint64_t managed_frames; /* page-aligned usable frames in boot map */
+static uint64_t free_frames;    /* currently allocatable */
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
 static inline void bit_set(uint64_t frame) {
@@ -80,8 +81,12 @@ void pmm_init(void) {
         uint64_t end_frame   = (base + len) / PAGE_SIZE;
 
         for (uint64_t f = start_frame; f < end_frame; f++) {
-            bit_clear(f);
-            free_frames++;
+            /* Boot maps may overlap; count each usable frame only once. */
+            if (bit_test(f)) {
+                bit_clear(f);
+                managed_frames++;
+                free_frames++;
+            }
         }
     }
 
@@ -101,8 +106,8 @@ void pmm_init(void) {
         free_frames--;
     }
 
-    kprintf("[PMM] %u frames total, %u free (%u KiB), bitmap at phys 0x%x\n\r",
-            total_frames, free_frames,
+    kprintf("[PMM] %u usable frames, %u free (%u KiB), bitmap at phys 0x%x\n\r",
+            managed_frames, free_frames,
             free_frames * PAGE_SIZE / 1024, bitmap_phys);
 }
 
@@ -139,4 +144,4 @@ void pmm_free_frame(uint64_t phys_addr) {
 
 /* ── stats ───────────────────────────────────────────────────────────── */
 uint64_t pmm_free_count(void)  { return free_frames; }
-uint64_t pmm_total_count(void) { return total_frames; }
+uint64_t pmm_total_count(void) { return managed_frames; }

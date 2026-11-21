@@ -31,6 +31,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - `rhgdrv.dv` is the Red Hat Graphics Driver userland ELF, built from the CPU framebuffer renderer and launched at boot. It registers `gpu.rhgdrv` and uses the validated framebuffer info/fill syscalls. It is a software renderer, not a Red Hat hardware GPU driver; the Limine GOP path still has no vblank/page-flip support.
 
+## Unix-style system information
+
+- `free` reports page-aligned usable and currently free PMM memory. `managed` is PMM-managed usable memory, not process RSS.
+- `df` and `lsfs` describe the read-only in-memory `voidfs` and optional `/boot` newc archive. There is no block-device capacity; archive bytes are not presented as disk size.
+- `/Devices` aliases the canonical `/dev` directory. Paths and cwd resolve canonically to `/dev`; the directory is empty until device nodes are mounted into VFS.
+
 ```bash
 make              # Build ISO (build/voidos.iso)
 make run          # Run in QEMU with BIOS boot, serial to stdio

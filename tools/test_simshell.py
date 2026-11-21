@@ -76,16 +76,22 @@ def main():
             if "simshell:" in read_log(log):
                 break
             time.sleep(0.5)
-        replies = {
-            "help": "builtins: help echo pwd cd ls cat pid ver exit",
-            "ver": "VoidOS 1.0 ABI 1",
-            "pwd": "/",
-            "ls": "hello.txt",
-            "cat /hello.txt": "Hello, VoidOS!",
-            "cpurend_test": "clipped fill reply: PASS",
-            "init": "[exit 42]",
-        }
-        for cmd, reply in replies.items():
+        replies = [
+            ("help", "builtins: help echo pwd cd ls cat pid ver free df lsfs exit"),
+            ("ver", "VoidOS 1.0 ABI 1"),
+            ("pwd", "/"),
+            ("free", "usable:"),
+            ("df", "No block devices are mounted."),
+            ("lsfs", "newc initrd /boot: read-only archive"),
+            ("cd /Devices", "simshell:/dev$ "),
+            ("pwd", "/dev"),
+            ("cd /", "simshell:/$ "),
+            ("ls", "hello.txt"),
+            ("cat /hello.txt", "Hello, VoidOS!"),
+            ("cpurend_test", "clipped fill reply: PASS"),
+            ("init", "[exit 42]"),
+        ]
+        for cmd, reply in replies:
             type_line(proc, cmd)
             if not wait_for_log(log, cmd, 10):
                 print("FAIL: command not echoed: %r" % cmd)
@@ -108,11 +114,12 @@ def main():
         problems.append("shell banner missing")
     # The typed line is echoed by the kernel line discipline, so each command
     # must appear at least twice: once echoed, once as the prompt tail.
-    for cmd in ("help", "ver", "pwd", "ls", "cat", "init"):
+    for cmd in ("help", "ver", "pwd", "free", "df", "lsfs", "cd", "ls", "cat", "init"):
         if text.count(cmd) < 2:
             problems.append("'%s' was not echoed back" % cmd)
-    for want in ("builtins: help echo pwd cd ls cat pid ver exit",
+    for want in ("builtins: help echo pwd cd ls cat pid ver free df lsfs exit",
                  "VoidOS 1.0 ABI 1",
+                 "No block devices are mounted.",
                  "Hello, VoidOS!",          # VFS read through the shell
                  "[exit 42]",               # fork+exec+wait of a real image
                  "clipped fill reply: PASS"):

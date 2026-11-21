@@ -392,6 +392,44 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
         frame->rax = ((uint64_t)VOID_ABI_VERSION << 32) | 0x00010000ULL;
         return frame;
 
+    case SYS_mem_info: {
+        if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        void_mem_info_t info = {0};
+        for (uint64_t i = 0; i < g_boot.mmap_count; ++i) {
+            if (g_boot.mmap[i].type != BOOT_MEM_USABLE) continue;
+            uint64_t base = g_boot.mmap[i].base;
+            uint64_t length = g_boot.mmap[i].length;
+            uint64_t start = (base + PAGE_SIZE - 1) & PAGE_MASK;
+            uint64_t end = base + length;
+            if (end < base) end = UINT64_MAX & PAGE_MASK;
+            else end &= PAGE_MASK;
+            if (end > start) info.usable_bytes += end - start;
+        }
+        info.free_bytes = pmm_free_count() * PAGE_SIZE;
+        info.managed_bytes = pmm_total_count() * PAGE_SIZE;
+        if (!user_range_ok(p, frame->rdi, sizeof(info), true) ||
+            !copy_to_user(p, frame->rdi, &info, sizeof(info)))
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+        else frame->rax = 0;
+        return frame;
+    }
+
+    case SYS_fs_info: {
+        if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        void_fs_info_t info = {
+            .initrd_archive_bytes = voidfs_initrd_bytes(),
+            .vfs_file_bytes = voidfs_file_bytes(),
+            .flags = (voidfs_is_mounted() ? 1u : 0u) |
+                     (voidfs_is_initrd_mounted() ? 2u : 0u),
+            .reserved = 0,
+        };
+        if (!user_range_ok(p, frame->rdi, sizeof(info), true) ||
+            !copy_to_user(p, frame->rdi, &info, sizeof(info)))
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+        else frame->rax = 0;
+        return frame;
+    }
+
     case SYS_fb_info: {
         if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
         if (!user_range_ok(p, frame->rdi, sizeof(void_fb_info_t), true)) {

@@ -92,10 +92,11 @@ static void prompt(void) {
 
 /* ── builtins ──────────────────────────────────────────────────────────── */
 static void builtin_help(void) {
-    outs("builtins: help echo pwd cd ls cat pid ver exit\n");
+    outs("builtins: help echo pwd cd ls cat pid ver free df lsfs exit\n");
     outs("anything else is exec'd from the embedded images:\n");
     outs("  init elf_test ipc_test fork_test calc srv_test lifecycle\n");
     outs("  vfs_test mm_test malloc_test dynamic_test\n");
+    outs("free, df, lsfs show memory, filesystem use, and mounts\n");
 }
 
 static void builtin_echo(char *arg) {
@@ -161,6 +162,44 @@ static void builtin_ver(void) {
     outs("\n");
 }
 
+static void builtin_free(void) {
+    void_mem_info_t info;
+    if (sys_mem_info(&info) < 0) { say_err("free", "memory statistics unavailable"); return; }
+    outs("Memory (KiB)\n");
+    outs("usable: "); outdec((long)(info.usable_bytes / 1024));
+    outs("  free: "); outdec((long)(info.free_bytes / 1024));
+    outs("  managed: ");
+    outdec((long)(info.managed_bytes / 1024));
+    outs("\n");
+}
+
+static void builtin_df(void) {
+    void_fs_info_t info;
+    if (sys_fs_info(&info) < 0) { say_err("df", "filesystem statistics unavailable"); return; }
+    outs("Filesystem      Used (KiB)  Capacity\n");
+    outs("voidfs           "); outdec((long)(info.vfs_file_bytes / 1024));
+    outs("       read-only, no disk capacity\n");
+    if (info.flags & 2u) {
+        outs("/boot initrd     "); outdec((long)(info.initrd_archive_bytes / 1024));
+        outs("       archive bytes, not disk capacity\n");
+    }
+    outs("No block devices are mounted.\n");
+}
+
+static void builtin_lsfs(void) {
+    void_fs_info_t info;
+    if (sys_fs_info(&info) < 0) { say_err("lsfs", "filesystem statistics unavailable"); return; }
+    outs("voidfs /: read-only in-memory VFS");
+    if (!(info.flags & 1u)) outs(" (unavailable)");
+    outs("\n");
+    if (info.flags & 2u) {
+        outs("newc initrd /boot: read-only archive, ");
+        outdec((long)info.initrd_archive_bytes);
+        outs(" bytes\n");
+    }
+    outs("devfs /dev: directory namespace (no device nodes mounted)\n");
+}
+
 /* ── external command: fork, exec the embedded image, reap ─────────────── */
 static void run_external(char *cmd) {
     long pid = sys_fork();
@@ -201,6 +240,9 @@ static int dispatch(void) {
     else if (seq(cmd, "cat"))  builtin_cat(arg);
     else if (seq(cmd, "pid"))  builtin_pid();
     else if (seq(cmd, "ver"))  builtin_ver();
+    else if (seq(cmd, "free")) builtin_free();
+    else if (seq(cmd, "df"))   builtin_df();
+    else if (seq(cmd, "lsfs")) builtin_lsfs();
     else                       run_external(cmd);
     return 1;
 }

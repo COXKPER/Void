@@ -176,6 +176,20 @@ static vfs_node_t *tree_find_child(const vfs_node_t *dir, const char *name) {
 }
 
 static vfs_node_t *g_root;
+static bool g_initrd_mounted;
+static uint64_t g_initrd_bytes;
+
+static uint64_t vfs_count_file_bytes(const vfs_node_t *n) {
+    uint64_t total = n && n->kind == VFS_REG ? n->size : 0;
+    for (const vfs_node_t *c = n ? n->child : NULL; c; c = c->sibling)
+        total += vfs_count_file_bytes(c);
+    return total;
+}
+
+bool voidfs_is_mounted(void) { return g_root != NULL; }
+bool voidfs_is_initrd_mounted(void) { return g_initrd_mounted; }
+uint64_t voidfs_initrd_bytes(void) { return g_initrd_bytes; }
+uint64_t voidfs_file_bytes(void) { return vfs_count_file_bytes(g_root); }
 
 /* ── tree construction ───────────────────────────────────────────────── */
 static void vfs_build_tree(void) {
@@ -183,6 +197,9 @@ static void vfs_build_tree(void) {
     vfs_node_t *root = new_node(VFS_DIR, "", NULL, 0);
     if (!root) { kprintf("[VFS] FATAL: root alloc failed\n\r"); return; }
     g_root = root;
+
+    vfs_node_t *dev = new_node(VFS_DIR, "dev", NULL, 0);
+    if (dev) tree_add_child(root, dev);
 
     /* hello.txt */
     static const char hello_data[] = "Hello, VoidOS!\n";
@@ -247,7 +264,14 @@ static vfs_node_t *vfs_resolve_abs(const char *path, int *err) {
         for (; i < clen; i++) name[i] = comp[i];
         name[i] = '\0';
 
-        vfs_node_t *n = tree_find_child(cur, name);
+        /* Unix-style compatibility alias: /Devices is the canonical /dev
+         * directory. Match only this root component, not similarly named
+         * paths such as /DevicesExtra. */
+        const char *lookup_name = (cur == g_root && clen == 7 &&
+            comp[0] == 'D' && comp[1] == 'e' && comp[2] == 'v' &&
+            comp[3] == 'i' && comp[4] == 'c' && comp[5] == 'e' && comp[6] == 's')
+            ? "dev" : name;
+        vfs_node_t *n = tree_find_child(cur, lookup_name);
         if (!n) { *err = -VE_NOENT; return NULL; }   /* not found */
 
         cur = n;
@@ -483,6 +507,8 @@ void vfs_close_process_fds(process_t *p) {
 /* ── init ─────────────────────────────────────────────────────────────── */
 void voidfs_init(void) {
     g_root = NULL;
+    g_initrd_mounted = false;
+    g_initrd_bytes = 0;
     kprintf("[VFS] voidfs init\n\r");
     vfs_build_tree();
 }
@@ -551,8 +577,11 @@ bool voidfs_mount_initrd(const void *archive, uint64_t size) {
         vfs_node_t *node = new_node(VFS_REG, base, (const char *)data, file_size);
         if (!node || !tree_add_child(boot, node)) return false;
     }
-    if (saw_trailer && tree_add_child(g_root, boot))
+    if (saw_trailer && tree_add_child(g_root, boot)) {
+        g_initrd_mounted = true;
+        g_initrd_bytes = size;
         kprintf("[VFS] mounted newc initrd at /boot\n\r");
+    }
     else
         return false;
     return saw_trailer;

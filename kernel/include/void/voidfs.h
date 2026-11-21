@@ -19,6 +19,10 @@
 void voidfs_init(void);
 /* Add a validated newc initrd as /boot; malformed archives are rejected. */
 bool voidfs_mount_initrd(const void *archive, uint64_t size);
+bool voidfs_is_mounted(void);
+bool voidfs_is_initrd_mounted(void);
+uint64_t voidfs_initrd_bytes(void);
+uint64_t voidfs_file_bytes(void);
 bool voidfs_find_file(const char *path, const void **data, uint64_t *size);
 /* Copy a regular file into kernel-owned storage for ELF validation/loading.
  * The returned buffer is kmalloc-owned and released with kfree(). */
