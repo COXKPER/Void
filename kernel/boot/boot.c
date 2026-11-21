@@ -62,6 +62,7 @@ void boot_init(void) {
         kfb.height = lfb->height;
         kfb.pitch  = lfb->pitch;
         kfb.bpp    = lfb->bpp;
+        kfb.memory_model = lfb->memory_model;
         kfb.red_mask_size = lfb->red_mask_size;
         kfb.red_mask_shift = lfb->red_mask_shift;
         kfb.green_mask_size = lfb->green_mask_size;

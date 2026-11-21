@@ -15,6 +15,7 @@ typedef struct {
     uint64_t height;
     uint64_t pitch;         /* bytes per scanline                */
     uint16_t bpp;           /* bits per pixel                    */
+    uint8_t memory_model;
     uint8_t red_mask_size;
     uint8_t red_mask_shift;
     uint8_t green_mask_size;

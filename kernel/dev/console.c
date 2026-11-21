@@ -25,8 +25,9 @@ static uint32_t console_fb_rgb(uint8_t r, uint8_t g, uint8_t b) {
 
 static bool fb_usable(void) {
     boot_fb_t *fb = g_boot.fb;
-    return fb && fb->base && fb->bpp == 32 && fb->width >= 8 && fb->height >= 8 &&
-           fb->pitch >= fb->width * 4;
+    uint64_t bytes = fb ? (fb->bpp == 24 ? 3 : (fb->bpp >= 30 ? 4 : 0)) : 0;
+    return fb && gop_available() && fb->base && bytes && fb->width >= 8 && fb->height >= 8 &&
+           fb->width <= UINT64_MAX / bytes && fb->pitch >= fb->width * bytes;
 }
 
 static void fb_fill(boot_fb_t *fb, uint64_t y0, uint64_t y1) {
@@ -35,6 +36,8 @@ static void fb_fill(boot_fb_t *fb, uint64_t y0, uint64_t y1) {
 }
 
 static void fb_clear_cell(uint64_t x0, uint64_t y0) {
+    boot_fb_t *fb = g_boot.fb;
+    if (!fb || y0 >= fb->height || x0 >= fb->width) return;
     gop_fill_rect(x0, y0, FONT_W, FONT_H, console_fb_bg_color);
 }
 

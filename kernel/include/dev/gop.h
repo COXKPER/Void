@@ -10,8 +10,10 @@ bool gop_init(const boot_fb_t *fb);
 bool gop_available(void);
 const boot_fb_t *gop_info(void);
 void gop_put_pixel(uint64_t x, uint64_t y, uint32_t rgb);
+/* Input and stored color are full 24-bit RGB; channel masks adapt to 16/24/32bpp. */
 void gop_scroll(uint64_t pixel_rows);
 void gop_fill_rect(uint64_t x, uint64_t y, uint64_t width,
                    uint64_t height, uint32_t rgb);
+uint32_t gop_pack_rgb(const boot_fb_t *format, uint32_t rgb);
 
 #endif
