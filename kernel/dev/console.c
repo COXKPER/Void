@@ -4,6 +4,7 @@
  * depending on whether Limine handed us a usable GOP framebuffer.
  */
 #include <dev/console.h>
+#include <dev/gop.h>
 #include <dev/font.h>
 #include <dev/serial.h>
 #include <void/boot.h>
@@ -19,14 +20,6 @@ static uint32_t console_fb_fg_color = 0xFFFFFF;   /* white */
 static uint32_t console_fb_bg_color = 0x000000;   /* black */
 
 static uint32_t console_fb_rgb(uint8_t r, uint8_t g, uint8_t b) {
-    boot_fb_t *fb = g_boot.fb;
-    if (fb && fb->red_mask_size > 0 && fb->red_mask_size <= 8 &&
-        fb->green_mask_size > 0 && fb->green_mask_size <= 8 &&
-        fb->blue_mask_size > 0 && fb->blue_mask_size <= 8) {
-        return ((uint32_t)(r >> (8 - fb->red_mask_size)) << fb->red_mask_shift) |
-               ((uint32_t)(g >> (8 - fb->green_mask_size)) << fb->green_mask_shift) |
-               ((uint32_t)(b >> (8 - fb->blue_mask_size)) << fb->blue_mask_shift);
-    }
     return ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
@@ -36,30 +29,19 @@ static bool fb_usable(void) {
            fb->pitch >= fb->width * 4;
 }
 
-static inline uint32_t *fb_pixel(boot_fb_t *fb, uint64_t x, uint64_t y) {
-    return (uint32_t *)((uint8_t *)fb->base + y * fb->pitch + x * 4);
-}
-
 static void fb_fill(boot_fb_t *fb, uint64_t y0, uint64_t y1) {
     if (y1 > fb->height) y1 = fb->height;
-    for (uint64_t y = y0; y < y1; y++)
-        for (uint64_t x = 0; x < fb->width; x++)
-            *fb_pixel(fb, x, y) = console_fb_bg_color;
+    gop_fill_rect(0, y0, fb->width, y1 - y0, console_fb_bg_color);
 }
 
-static void fb_clear_cell(boot_fb_t *fb, uint64_t x0, uint64_t y0) {
-    for (uint64_t y = y0; y < y0 + FONT_H && y < fb->height; y++)
-        for (uint64_t x = x0; x < x0 + FONT_W && x < fb->width; x++)
-            *fb_pixel(fb, x, y) = console_fb_bg_color;
+static void fb_clear_cell(uint64_t x0, uint64_t y0) {
+    gop_fill_rect(x0, y0, FONT_W, FONT_H, console_fb_bg_color);
 }
 
 static void fb_scroll(boot_fb_t *fb) {
     uint64_t rows = fb->height / FONT_H;
     if (rows == 0) rows = 1;
-    uint64_t shift = FONT_H * fb->pitch;
-    uint8_t *p = (uint8_t *)fb->base;
-    for (uint64_t off = 0; off < (fb->height - FONT_H) * fb->pitch; off++)
-        p[off] = p[off + shift];
+    gop_scroll(FONT_H);
     fb_fill(fb, fb->height - FONT_H, fb->height);
     console_fb_cursor_y = (rows - 1) * FONT_H;
 }
@@ -87,7 +69,7 @@ static void console_fb_putchar(char c) {
         } else {
             return;
         }
-        fb_clear_cell(fb, console_fb_cursor_x, console_fb_cursor_y);
+        fb_clear_cell(console_fb_cursor_x, console_fb_cursor_y);
         return;
     }
 
@@ -108,8 +90,8 @@ static void console_fb_putchar(char c) {
             uint64_t px_x = x0 + (uint64_t)col;
             uint64_t px_y = y0 + (uint64_t)row;
             if (px_x < fb->width && px_y < fb->height)
-                *fb_pixel(fb, px_x, px_y) =
-                    (bits & (0x80 >> col)) ? console_fb_fg_color : console_fb_bg_color;
+                gop_put_pixel(px_x, px_y,
+                    (bits & (0x80 >> col)) ? console_fb_fg_color : console_fb_bg_color);
         }
     }
 
@@ -275,12 +257,8 @@ int console_fb_fill_rect(uint64_t x, uint64_t y, uint64_t width,
     if (x >= fb->width || y >= fb->height) return 0;
     uint64_t x_end = width > fb->width - x ? fb->width : x + width;
     uint64_t y_end = height > fb->height - y ? fb->height : y + height;
-    uint32_t color = console_fb_rgb((uint8_t)(rgb >> 16),
-                                    (uint8_t)(rgb >> 8), (uint8_t)rgb);
     console_lock();
-    for (uint64_t py = y; py < y_end; py++)
-        for (uint64_t px = x; px < x_end; px++)
-            *fb_pixel(fb, px, py) = color;
+    gop_fill_rect(x, y, x_end - x, y_end - y, rgb);
     console_unlock();
     return 0;
 }

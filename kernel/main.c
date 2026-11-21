@@ -53,6 +53,7 @@ static pid_t_v spawn_boot_elf(const char *name, pid_t_v parent) {
 /* ELF self-check (kernel/elf/elf_selftest.c) */
 uint32_t elf_selftest(const void *image, uint64_t size);
 void rtc_selftest(void);
+void gop_selftest(void);
 
 /* ── timer IRQ → scheduler ───────────────────────────────────────────── */
 static isr_frame_t *timer_handler(isr_frame_t *frame) {
@@ -252,6 +253,7 @@ void NO_RETURN kernel_main(void) {
     /* Phase 14 TTY line-discipline self-check (synthetic bytes → tty_feed) */
     tty_selftest();
     rtc_selftest();
+    gop_selftest();
 
     idt_register_irq(0, timer_handler);
     lapic_init(100);

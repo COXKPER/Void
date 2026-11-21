@@ -6,6 +6,7 @@
 #include <void/types.h>
 #include <void/boot.h>
 #include <dev/console.h>
+#include <dev/gop.h>
 #include <dev/serial.h>
 #include <boot/limine.h>
 
@@ -67,8 +68,15 @@ void boot_init(void) {
         kfb.green_mask_shift = lfb->green_mask_shift;
         kfb.blue_mask_size = lfb->blue_mask_size;
         kfb.blue_mask_shift = lfb->blue_mask_shift;
-        g_boot.fb  = &kfb;
-        console_init();
+        if (gop_init(&kfb)) {
+            g_boot.fb = &kfb;
+            console_init();
+            kprintf("[boot] GOP framebuffer driver ready: %ux%u, pitch %u\n\r",
+                    kfb.width, kfb.height, kfb.pitch);
+        } else {
+            g_boot.fb = NULL;
+            kprintf("[boot] GOP framebuffer rejected; using serial console\n\r");
+        }
     } else {
         g_boot.fb = (void *)0;
     }
