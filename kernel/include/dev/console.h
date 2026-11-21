@@ -35,6 +35,10 @@ void console_lock(void);
 void console_unlock(void);
 void console_write(const char *s, uint64_t n);
 
+/* Monotonic uptime in 10 ms timer ticks. */
+uint64_t ktime_ticks(void);
+void ktime_tick(void);
+
 /* Set the framebuffer background colour from 0xRRGGBB. */
 void console_set_bg(uint32_t rgb);
 /* Fill a clipped RGB rectangle on the framebuffer; returns -errno on failure. */

@@ -222,6 +222,10 @@ static void vformat(putchar_fn out, const char *fmt, __builtin_va_list ap) {
  * today; an SMP port swaps this for a spinlock. */
 static int      console_lock_depth;
 static uint64_t console_lock_flags;
+static volatile uint64_t uptime_ticks;
+
+uint64_t ktime_ticks(void) { return uptime_ticks; }
+void ktime_tick(void) { uptime_ticks++; }
 
 void console_lock(void) {
     if (console_lock_depth++ == 0)
@@ -304,17 +308,32 @@ void console_write(const char *s, uint64_t n) {
  * Framebuffer output is mirrored to COM1 so a serial log is always available
  * as ground truth for what the kernel printed. */
 void kprintf_va(const char *fmt, __builtin_va_list ap) {
+    console_lock();
+    uint64_t ticks = ktime_ticks();
+    char stamp[32];
+    uint64_t sec = ticks / 100, ms = (ticks % 100) * 10;
+    int n = 0;
+    stamp[n++] = '[';
+    char tmp[20]; int t = 0;
+    do { tmp[t++] = (char)('0' + sec % 10); sec /= 10; } while (sec && t < 20);
+    while (t) stamp[n++] = tmp[--t];
+    stamp[n++] = '.';
+    stamp[n++] = (char)('0' + ms / 100);
+    stamp[n++] = (char)('0' + (ms / 10) % 10);
+    stamp[n++] = (char)('0' + ms % 10);
+    stamp[n++] = ']'; stamp[n++] = ' ';
     if (kout_backend == KOUT_VGA) {
         __builtin_va_list mirror;
         __builtin_va_copy(mirror, ap);
-        console_lock();
+        for (int i = 0; i < n; ++i) { console_fb_putchar(stamp[i]); serial_putchar(stamp[i]); }
         vformat(console_fb_putchar, fmt, ap);
         vformat(serial_putchar, fmt, mirror);
-        console_unlock();
         __builtin_va_end(mirror);
     } else {
+        for (int i = 0; i < n; ++i) serial_putchar(stamp[i]);
         vformat(serial_putchar, fmt, ap);
     }
+    console_unlock();
 }
 
 void kprintf(const char *fmt, ...) {

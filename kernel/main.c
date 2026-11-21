@@ -56,6 +56,7 @@ void rtc_selftest(void);
 
 /* ── timer IRQ → scheduler ───────────────────────────────────────────── */
 static isr_frame_t *timer_handler(isr_frame_t *frame) {
+    ktime_tick();
     kbd_poll();
     return sched_tick(frame);
 }
