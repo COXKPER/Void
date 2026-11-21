@@ -108,6 +108,9 @@ def main():
     png_shot, log = run_qemu(args.iso, args.wait)
 
     serial = open(log, encoding="utf8", errors="replace").read().replace("\r", "")
+    if "[GOP] RAM backbuffer enabled" not in serial:
+        print("FAIL: GOP RAM backbuffer was not enabled")
+        return 1
     expected = [l.rstrip() for l in serial.split("\n") if l.strip()]
     width, height, pixels = read_ppm(png_shot)
     screen = decode_screen(width, height, pixels, glyphs)

@@ -5,6 +5,7 @@
 #include <void/types.h>
 #include <void/boot.h>
 #include <dev/console.h>
+#include <dev/gop.h>
 #include <dev/serial.h>
 #include <arch/x86_64/idt.h>
 #include <dev/lapic.h>
@@ -170,6 +171,13 @@ static void init_thread(void *arg) {
      * owns the terminal for the rest of the boot. */
     while (!boot_suites_done()) sched_yield();
 
+    if (gop_available() && gop_enable_backbuffer()) {
+        gop_present();
+        kprintf("[GOP] RAM backbuffer enabled; presentation uses dirty-region blits\n\r");
+    } else {
+        kprintf("[GOP] backbuffer allocation unavailable; using direct framebuffer\n\r");
+    }
+
     kprintf("\n[init] Boot suites finished. Starting simshell...\n\r");
     pid_t_v shell_pid = spawn_boot_elf("simshell", 0);
     if (shell_pid < 0) {
@@ -222,6 +230,7 @@ void NO_RETURN kernel_main(void) {
     pmm_init();
     vmm_init();
     kheap_init();
+    gop_selftest();
     elf_init();   /* enables NX so user pages (heap/mmap/ELF) can be NX */
 
     acpi_init();  /* optional: no RSDP → reports and disables cleanly */
@@ -253,7 +262,6 @@ void NO_RETURN kernel_main(void) {
     /* Phase 14 TTY line-discipline self-check (synthetic bytes → tty_feed) */
     tty_selftest();
     rtc_selftest();
-    gop_selftest();
 
     idt_register_irq(0, timer_handler);
     lapic_init(100);

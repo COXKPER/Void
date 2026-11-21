@@ -262,12 +262,13 @@ int console_fb_fill_rect(uint64_t x, uint64_t y, uint64_t width,
     uint64_t y_end = height > fb->height - y ? fb->height : y + height;
     console_lock();
     gop_fill_rect(x, y, x_end - x, y_end - y, rgb);
+    gop_present();
     console_unlock();
     return 0;
 }
 
 void console_putchar(char c) {
-    if (kout_backend == KOUT_VGA) console_fb_putchar(c);
+    if (kout_backend == KOUT_VGA) { console_fb_putchar(c); gop_present(); }
     else serial_putchar(c);
 }
 
@@ -282,6 +283,7 @@ void console_write(const char *s, uint64_t n) {
         }
         serial_putchar(s[i]);
     }
+    if (kout_backend == KOUT_VGA) gop_present();
     console_unlock();
 }
 
@@ -309,6 +311,7 @@ void kprintf_va(const char *fmt, __builtin_va_list ap) {
         for (int i = 0; i < n; ++i) { console_fb_putchar(stamp[i]); serial_putchar(stamp[i]); }
         vformat(console_fb_putchar, fmt, ap);
         vformat(serial_putchar, fmt, mirror);
+        gop_present();
         __builtin_va_end(mirror);
     } else {
         for (int i = 0; i < n; ++i) serial_putchar(stamp[i]);

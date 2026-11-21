@@ -4,9 +4,28 @@
  * request/map a runtime-services table or perform SetVirtualAddressMap.
  * GOP's linear framebuffer has no vblank/page-flip controls. */
 #include <dev/gop.h>
+#include <mm/kheap.h>
 
 static boot_fb_t device;
+static void *scanout_base;
+static void *draw_base;
 static bool ready;
+static uint8_t *backbuffer;
+static bool dirty;
+static uint64_t dirty_x0, dirty_y0, dirty_x1, dirty_y1;
+
+static void mark_dirty(uint64_t x, uint64_t y, uint64_t width, uint64_t height) {
+    if (!backbuffer || !width || !height) return;
+    uint64_t x1 = width > device.width - x ? device.width : x + width;
+    uint64_t y1 = height > device.height - y ? device.height : y + height;
+    if (!dirty) { dirty_x0 = x; dirty_y0 = y; dirty_x1 = x1; dirty_y1 = y1; dirty = true; }
+    else {
+        if (x < dirty_x0) dirty_x0 = x;
+        if (y < dirty_y0) dirty_y0 = y;
+        if (x1 > dirty_x1) dirty_x1 = x1;
+        if (y1 > dirty_y1) dirty_y1 = y1;
+    }
+}
 
 static uint8_t channel_bits(uint8_t size, uint8_t shift) {
     if (size >= 8 && size <= 10 && shift + size <= 32) return size;
@@ -41,12 +60,47 @@ bool gop_init(const boot_fb_t *fb) {
     if (pixel_bytes > UINTPTR_MAX || (uintptr_t)fb->base > UINTPTR_MAX - (uintptr_t)pixel_bytes)
         return false;
     device = *fb;
+    scanout_base = fb->base;
+    draw_base = fb->base;
     ready = true;
     return true;
 }
 
 bool gop_available(void) { return ready; }
 const boot_fb_t *gop_info(void) { return ready ? &device : NULL; }
+
+bool gop_enable_backbuffer(void) {
+    if (!ready || backbuffer) return ready && backbuffer;
+    if (device.height > UINT64_MAX / device.pitch) return false;
+    uint64_t size = device.height * device.pitch;
+    uint8_t *buffer = kmalloc(size);
+    if (!buffer) return false;
+    const uint8_t *old = (const uint8_t *)draw_base;
+    for (uint64_t i = 0; i < size; ++i) buffer[i] = old[i];
+    backbuffer = buffer;
+    draw_base = buffer;
+    dirty = true;
+    dirty_x0 = dirty_y0 = 0;
+    dirty_x1 = device.width;
+    dirty_y1 = device.height;
+    return true;
+}
+
+void gop_present(void) {
+    if (!ready || !backbuffer || !dirty) return;
+    uint64_t bytes_pp = device.bpp == 24 ? 3 : 4;
+    uint64_t row_bytes = (dirty_x1 - dirty_x0) * bytes_pp;
+    for (uint64_t y = dirty_y0; y < dirty_y1; ++y) {
+        const uint8_t *src = backbuffer + y * device.pitch + dirty_x0 * bytes_pp;
+        volatile uint8_t *dst = (volatile uint8_t *)scanout_base + y * device.pitch + dirty_x0 * bytes_pp;
+        uint64_t i = 0;
+        for (; i + 8 <= row_bytes; i += 8)
+            *(volatile uint64_t *)(dst + i) = *(const uint64_t *)(src + i);
+        for (; i < row_bytes; ++i) dst[i] = src[i];
+    }
+    __asm__ volatile ("sfence" : : : "memory");
+    dirty = false;
+}
 
 uint32_t gop_pack_rgb(const boot_fb_t *format, uint32_t rgb) {
     if (!format) return 0;
@@ -65,12 +119,13 @@ uint32_t gop_pack_rgb(const boot_fb_t *format, uint32_t rgb) {
 static uint32_t pack(uint32_t rgb) { return gop_pack_rgb(&device, rgb); }
 
 static void store(uint64_t x, uint64_t y, uint32_t pixel) {
-    uintptr_t address = (uintptr_t)device.base + y * device.pitch + x * (device.bpp == 24 ? 3 : 4);
+    uintptr_t address = (uintptr_t)draw_base + y * device.pitch + x * (device.bpp == 24 ? 3 : 4);
     volatile uint8_t *p = (volatile uint8_t *)address;
     p[0] = pixel & 0xff;
     p[1] = (pixel >> 8) & 0xff;
     if (device.bpp >= 24) p[2] = (pixel >> 16) & 0xff;
     if (device.bpp != 24) p[3] = (pixel >> 24) & 0xff;
+    mark_dirty(x, y, 1, 1);
 }
 
 void gop_put_pixel(uint64_t x, uint64_t y, uint32_t rgb) {
@@ -80,7 +135,7 @@ void gop_put_pixel(uint64_t x, uint64_t y, uint32_t rgb) {
 
 void gop_scroll(uint64_t pixel_rows) {
     if (!ready || !pixel_rows || pixel_rows >= device.height) return;
-    uint8_t *base = (uint8_t *)device.base;
+    uint8_t *base = (uint8_t *)draw_base;
     uint64_t bytes = device.width * (device.bpp == 24 ? 3 : 4);
     /* Source rows are below destination rows: ascending traversal is
      * overlap-safe and requires no allocation or fixed-size line buffer. */
@@ -89,6 +144,7 @@ void gop_scroll(uint64_t pixel_rows) {
         const uint8_t *src = base + (y + pixel_rows) * device.pitch;
         for (uint64_t i = 0; i < bytes; ++i) dst[i] = src[i];
     }
+    mark_dirty(0, 0, device.width, device.height);
 }
 
 void gop_fill_rect(uint64_t x, uint64_t y, uint64_t width,
@@ -100,4 +156,5 @@ void gop_fill_rect(uint64_t x, uint64_t y, uint64_t width,
     for (uint64_t py = y; py < y_end; ++py) {
         for (uint64_t px = x; px < x_end; ++px) store(px, py, pixel);
     }
+    mark_dirty(x, y, x_end - x, y_end - y);
 }

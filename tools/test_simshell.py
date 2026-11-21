@@ -98,6 +98,8 @@ def main():
                 return 1
             if not wait_for_log(log, reply, 10):
                 print("FAIL: missing reply: %r" % reply)
+                print("--- log tail ---")
+                print("\n".join(read_log(log).splitlines()[-30:]))
                 return 1
         proc.stdin.write("quit\n")
         proc.stdin.flush()
