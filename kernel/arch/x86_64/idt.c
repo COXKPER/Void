@@ -11,6 +11,7 @@
 #include <proc/process.h>
 #include <dev/lapic.h>
 #include <dev/serial.h>
+#include <void/signal.h>
 #include <void/types.h>
 
 /* ── IDT table (256 entries × 16 bytes = 4 KiB) ─────────────────────── */
@@ -82,6 +83,9 @@ isr_frame_t *isr_dispatch(isr_frame_t *frame) {
         if (irq_handlers[irq])
             frame = irq_handlers[irq](frame);
         lapic_eoi();
+        if (frame && (frame->cs & 3) == 3) {
+            frame = process_signal_deliver_pending(frame);
+        }
         return frame;
     }
 
@@ -102,21 +106,24 @@ isr_frame_t *isr_dispatch(isr_frame_t *frame) {
 
     if (from_user) {
         process_t *p = process_current();
-        kprintf("\n\r[FAULT] pid %u: %s at RIP 0x%016x\n\r",
-                p ? (uint64_t)p->pid : (uint64_t)-1, name, frame->rip);
-        kprintf("        error_code=0x%x  RSP=0x%016x\n\r",
-                frame->error_code, frame->rsp);
-        if (vec == 14) {
-            /* PF error code bits: 0=present 1=write 2=user 3=rsvd 4=fetch */
-            kprintf("        CR2=0x%016x  [%s%s%s]\n\r", cr2,
-                    (frame->error_code & 1) ? "protection" : "not-present",
-                    (frame->error_code & 2) ? " write" : " read",
-                    (frame->error_code & 16) ? " exec" : "");
+        int sig = (vec == 0 || vec == 16 || vec == 19) ? SIGFPE :
+                  (vec == 1 || vec == 3) ? SIGTRAP :
+                  (vec == 6) ? SIGILL :
+                  (vec == 13 || vec == 14 || vec == 12 || vec == 10 || vec == 11) ? SIGSEGV : SIGABRT;
+        if (!p || p->signal_handlers[sig] <= SIG_IGN || p->signal_frame_active) {
+            kprintf("\n\r[FAULT] pid %u: %s at RIP 0x%016x\n\r",
+                    p ? (uint64_t)p->pid : (uint64_t)-1, name, frame->rip);
+            kprintf("        error_code=0x%x  RSP=0x%016x\n\r",
+                    frame->error_code, frame->rsp);
+            if (vec == 14) {
+                kprintf("        CR2=0x%016x  [%s%s%s]\n\r", cr2,
+                        (frame->error_code & 1) ? "protection" : "not-present",
+                        (frame->error_code & 2) ? " write" : " read",
+                        (frame->error_code & 16) ? " exec" : "");
+            }
+            kprintf("        Terminating process.\n\r");
         }
-        kprintf("        Terminating process.\n\r");
-        /* Encode the killing signal the way POSIX wait() does: low 7 bits
-         * hold the signal number.  SIGSEGV=11 for #PF, SIGBUS=7 for #GP. */
-        return process_exit_current(frame, (vec == 14) ? 11 : 7);
+        return process_signal_exception(frame, sig);
     }
 
     kprintf("\n\r!!! EXCEPTION: vector %u - %s\n\r", vec, name);

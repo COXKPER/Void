@@ -23,6 +23,7 @@
 #include <svc/svc_internal.h>   /* service registry owner cleanup on exit   */
 #include <void/voidfs.h>        /* VFS executable loading + fd teardown */
 #include <mm/kheap.h>
+#include <void/signal.h>
 
 static process_t proc_table[MAX_PROCESSES];
 static pid_t_v   next_pid;
@@ -96,6 +97,13 @@ process_t *process_alloc(pid_t_v parent) {
         p->exit_status = 0;
         p->exited      = false;
         p->thread      = NULL;
+        p->signal_pending = 0; p->signal_mask = 0;
+        for (unsigned si = 0; si < 32; si++) {
+            p->signal_handlers[si] = SIG_DFL;
+            p->signal_action_masks[si] = 0;
+        }
+        p->signal_frame_active = false; p->signal_frame_user_sp = 0;
+        p->signal_saved_mask = 0; p->signal_saved_user_sp = 0;
         p->umap_count  = 0;
         p->heap_start  = 0;   /* reset so a stale break can't leak across a
                                * slot reuse; brk_init() sets real values */
@@ -240,6 +248,110 @@ process_t *process_current(void) {
 }
 
 process_t *process_kernel(void) { return &proc_table[0]; }
+
+int64_t process_queue_signal(pid_t_v pid, int sig) {
+    if (sig < 1 || sig > 31) return -VE_INVAL;
+    process_t *p=process_get(pid);
+    if (!p || p->state==PROC_ZOMBIE) return -VE_NOENT;
+    p->signal_pending |= 1ULL << sig;
+    if (p->state==PROC_BLOCKED) { p->state=PROC_READY; if(p->thread)p->thread->state=THREAD_READY; }
+    return 0;
+}
+
+void process_kill_all_user(int sig) {
+    for (int i = 0; i < MAX_PROCESSES; i++) {
+        process_t *p = &proc_table[i];
+        if (p->state != PROC_UNUSED && p->state != PROC_ZOMBIE && p->pid > 0) {
+            process_queue_signal(p->pid, sig);
+        }
+    }
+}
+
+isr_frame_t *process_exception_signal(isr_frame_t *frame,uint64_t v) {
+    int sig;
+    switch(v) {
+    case 0: case 16: case 19: sig=SIGFPE; break;
+    case 1: case 3: sig=SIGTRAP; break;
+    case 6: sig=SIGILL; break;
+    case 13: case 14: case 12: case 10: case 11: sig=SIGSEGV; break;
+    default: sig=SIGABRT; break;
+    }
+    return process_signal_exception(frame,sig);
+}
+
+isr_frame_t *process_signal_exception(isr_frame_t *frame, int sig) {
+    process_t *p = process_current();
+    if (!p || p->pid == 0 || !frame || (frame->cs & 3) != 3) return frame;
+    uint64_t handler = p->signal_handlers[sig];
+    if (sig != SIGKILL && handler > SIG_IGN && !p->signal_frame_active &&
+        user_range_ok(p, handler, 1, false)) {
+        uint64_t sp = (frame->rsp - sizeof(*frame) - 16) & ~15ULL;
+        if (user_range_ok(p, sp, sizeof(*frame) + 16, true) &&
+            copy_to_user(p, sp + 16, frame, sizeof(*frame))) {
+            uint64_t ret = 0;
+            copy_to_user(p, sp, &ret, sizeof(ret));
+            p->signal_frame_active = true;
+            p->signal_frame_user_sp = sp + 16;
+            p->signal_saved_user_sp = frame->rsp;
+            p->signal_saved_mask = p->signal_mask;
+            p->signal_mask |= (1ULL << sig) | p->signal_action_masks[sig];
+            p->signal_mask &= ~(1ULL << SIGKILL);
+            frame->rip = handler;
+            frame->rsp = sp;
+            frame->rdi = (uint64_t)sig;
+            frame->rsi = sp + 16;
+            frame->rdx = 0;
+            return frame;
+        }
+    }
+    if (sig == SIGCHLD && handler == SIG_DFL) return frame;
+    if (handler == SIG_IGN && sig != SIGKILL) return frame;
+    return process_exit_current(frame, 128 + sig);
+}
+
+isr_frame_t *process_signal_deliver_pending(isr_frame_t *frame) {
+    process_t *p = process_current();
+    if (!p || !frame || (frame->cs & 3) != 3 || p->signal_frame_active) return frame;
+    uint64_t pending = p->signal_pending & ~p->signal_mask;
+    if (!pending) return frame;
+    int sig = 0;
+    for (int i = 1; i < 32; i++) {
+        if (pending & (1ULL << i)) { sig = i; break; }
+    }
+    if (!sig) return frame;
+    p->signal_pending &= ~(1ULL << sig);
+    if (sig == SIGCHLD && p->signal_handlers[sig] == SIG_DFL) return frame;
+    if (p->signal_handlers[sig] == SIG_IGN && sig != SIGKILL) return frame;
+    return process_signal_exception(frame, sig);
+}
+
+isr_frame_t *process_sigreturn(isr_frame_t *frame) {
+    process_t *p = process_current();
+    if (!p || !frame || !p->signal_frame_active)
+        return frame ? process_exit_current(frame, 128 + SIGSEGV) : frame;
+    isr_frame_t saved;
+    if (!copy_from_user(p, &saved, p->signal_frame_user_sp, sizeof(saved)) ||
+        (saved.cs & 3) != 3 || (saved.ss & 3) != 3 ||
+        saved.rip >= 0x0000800000000000ULL || saved.rip < 0x1000 ||
+        saved.rsp >= 0x0000800000000000ULL || saved.rsp < 0x1000)
+        return process_exit_current(frame, 128 + SIGSEGV);
+    saved.rflags &= ~((3ULL << 12) | (1ULL << 14) | (1ULL << 17));
+    saved.rflags |= 1ULL << 9;
+    p->signal_frame_active = false;
+    p->signal_frame_user_sp = 0;
+    p->signal_mask = p->signal_saved_mask;
+
+    frame->rip = saved.rip;
+    frame->rsp = saved.rsp;
+    frame->cs  = saved.cs;
+    frame->ss  = saved.ss;
+    frame->rflags = saved.rflags;
+    frame->r15 = saved.r15; frame->r14 = saved.r14; frame->r13 = saved.r13; frame->r12 = saved.r12;
+    frame->r11 = saved.r11; frame->r10 = saved.r10; frame->r9  = saved.r9;  frame->r8  = saved.r8;
+    frame->rbp = saved.rbp; frame->rdi = saved.rdi; frame->rsi = saved.rsi; frame->rdx = saved.rdx;
+    frame->rcx = saved.rcx; frame->rbx = saved.rbx; frame->rax = saved.rax;
+    return frame;
+}
 
 /* ── process_on_switch ────────────────────────────────────────────────
  * The CPU only consults TSS.RSP0 on a privilege *increase*, and SYSCALL

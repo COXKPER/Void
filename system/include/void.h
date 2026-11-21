@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <void/signal.h>
 
 /* ── syscall numbers (Linux x86_64 compatible) ─────────────────────── */
 #define SYS_read        0
@@ -271,6 +272,22 @@ static inline long sys_readdir(int fd, char *name) {
  * non-TTY fd (or an unknown request) is -VE_INVAL/-VE_BADF. */
 static inline long sys_ioctl(int fd, unsigned long req, void *arg) {
     return syscall3(SYS_ioctl, fd, req, (long)arg);
+}
+
+static inline long sys_kill(long pid, int sig) {
+    return syscall2(SYS_kill, pid, sig);
+}
+
+static inline long sys_sigaction(int sig, const struct void_sigaction *act, struct void_sigaction *oldact) {
+    return syscall3(SYS_sigaction, sig, (long)act, (long)oldact);
+}
+
+static inline long sys_sigprocmask(int how, const uint64_t *set, uint64_t *oldset) {
+    return syscall3(SYS_sigprocmask, how, (long)set, (long)oldset);
+}
+
+static inline void sys_sigreturn(void) {
+    syscall0(SYS_sigreturn);
 }
 
 static inline void sys_exit(int status) {

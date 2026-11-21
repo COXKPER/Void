@@ -20,6 +20,7 @@
 #include <void/boot.h>
 #include <void/acpi.h>
 #include <void/power.h>
+#include <void/signal.h>
 #include <dev/rtc.h>
 #include <void/voidfs.h>
 #include <ipc/ipc.h>
@@ -340,16 +341,109 @@ static int64_t sys_write(process_t *p, int32_t fd, uint64_t ubuf, uint64_t count
     return (int64_t)written;
 }
 
-/* ── dispatcher ──────────────────────────────────────────────────────── */
-isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
+static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
     process_t *p = process_current();
     uint64_t nr  = frame->rax;
 
+    if (nr == SYS_sigreturn) {
+        /* Syscall arguments no longer contain the signum. The kernel has an
+         * authenticated in-flight frame and restores it in process_sigreturn. */
+        return process_sigreturn(frame);
+    }
+
     switch (nr) {
+    case SYS_kill: {
+        if (!p || p->pid == 0) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        pid_t_v target = (pid_t_v)frame->rdi;
+        int sig = (int)frame->rsi;
+        if (sig < 0 || sig > 31) { frame->rax = (uint64_t)(int64_t)-VE_INVAL; return frame; }
+        if (target <= 0) { frame->rax = (uint64_t)(int64_t)-VE_INVAL; return frame; }
+        process_t *dest = process_get(target);
+        if (!dest || dest->state == PROC_UNUSED || dest->state == PROC_ZOMBIE) {
+            frame->rax = (uint64_t)(int64_t)-VE_NOENT;
+            return frame;
+        }
+        if (p->pid != 1 && target != p->pid && dest->ppid != p->pid) {
+            frame->rax = (uint64_t)(int64_t)-VE_PERM;
+            return frame;
+        }
+        if (sig == 0) { frame->rax = 0; return frame; }
+        frame->rax = (uint64_t)process_queue_signal(target, sig);
+        return frame;
+    }
+    case SYS_sigaction: {
+        int sig = (int)frame->rdi;
+        if (!p || sig < 1 || sig > 31 || sig == SIGKILL) {
+            frame->rax = (uint64_t)(int64_t)-VE_INVAL;
+            return frame;
+        }
+        if (frame->rdx) {
+            if (!user_range_ok(p, frame->rdx, sizeof(struct void_sigaction), true)) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+            struct void_sigaction old = {
+                .handler = p->signal_handlers[sig],
+                .mask = p->signal_action_masks[sig],
+                .flags = 0
+            };
+            if (!copy_to_user(p, frame->rdx, &old, sizeof(old))) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+        }
+        if (frame->rsi) {
+            if (!user_range_ok(p, frame->rsi, sizeof(struct void_sigaction), false)) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+            struct void_sigaction act;
+            if (!copy_from_user(p, &act, frame->rsi, sizeof(act)) ||
+                (act.handler > SIG_IGN && !user_range_ok(p, act.handler, 1, false))) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+            p->signal_handlers[sig] = act.handler;
+            p->signal_action_masks[sig] = act.mask & ~(1ULL << SIGKILL);
+        }
+        frame->rax = 0;
+        return frame;
+    }
+    case SYS_sigprocmask: {
+        if (!p || frame->rdi > 2) { frame->rax = (uint64_t)(int64_t)-VE_INVAL; return frame; }
+        if (frame->rsi && !user_range_ok(p, frame->rsi, sizeof(uint64_t), false)) {
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+            return frame;
+        }
+        if (frame->rdx && !user_range_ok(p, frame->rdx, sizeof(uint64_t), true)) {
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+            return frame;
+        }
+        uint64_t old = p->signal_mask;
+        if (frame->rsi) {
+            uint64_t set = 0;
+            if (!copy_from_user(p, &set, frame->rsi, sizeof(set))) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+            if (frame->rdi == SIG_BLOCK) p->signal_mask |= set;
+            else if (frame->rdi == SIG_UNBLOCK) p->signal_mask &= ~set;
+            else if (frame->rdi == SIG_SETMASK) p->signal_mask = set;
+            p->signal_mask &= ~(1ULL << SIGKILL);
+        }
+        if (frame->rdx) {
+            if (!copy_to_user(p, frame->rdx, &old, sizeof(old))) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+        }
+        frame->rax = 0;
+        return frame;
+    }
     case SYS_reboot:
     case SYS_poweroff:
     case SYS_shutdown:
-        if (!p || p->pid != 1) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        if (!p || p->pid == 0) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
         power_request_init(nr == SYS_reboot ? 1 : 2);
         frame->rax = 0;
         return frame;
@@ -585,4 +679,9 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
         frame->rax = (uint64_t)(int64_t)(-VE_NOSYS);
         return frame;
     }
+}
+
+isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
+    isr_frame_t *out=syscall_dispatch_impl(frame);
+    return process_signal_deliver_pending(out);
 }

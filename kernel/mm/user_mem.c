@@ -9,6 +9,7 @@
 #include <mm/user_mem.h>
 #include <mm/vmm.h>
 #include <mm/pmm.h>
+#include <dev/serial.h>
 #include <void/boot.h>
 #include <syscall/syscall.h>   /* VE_* errno values */
 

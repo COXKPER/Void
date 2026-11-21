@@ -11,6 +11,7 @@ bool gop_available(void);
 const boot_fb_t *gop_info(void);
 bool gop_enable_backbuffer(void);
 void gop_present(void);
+bool gop_backbuffer_enabled(void);
 void gop_put_pixel(uint64_t x, uint64_t y, uint32_t rgb);
 /* Input and stored color are full 24-bit RGB; channel masks adapt to 16/24/32bpp. */
 void gop_scroll(uint64_t pixel_rows);

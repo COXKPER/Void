@@ -51,7 +51,7 @@ static void fb_scroll(boot_fb_t *fb) {
 
 static void console_fb_putchar(char c) {
     boot_fb_t *fb = g_boot.fb;
-    if (!fb_usable()) return;
+    if (!fb_usable() || c == '\0') return;
 
     if (c == '\n') {
         console_fb_cursor_x = 0;
@@ -275,6 +275,7 @@ void console_putchar(char c) {
 void console_write(const char *s, uint64_t n) {
     console_lock();
     for (uint64_t i = 0; i < n; i++) {
+        if (s[i] == '\0') continue;
         if (kout_backend == KOUT_VGA) {
             console_fb_putchar(s[i]);
             /* Mirror to COM1 so a headless serial log stays complete.  User

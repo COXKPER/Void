@@ -15,7 +15,7 @@ static bool dirty;
 static uint64_t dirty_x0, dirty_y0, dirty_x1, dirty_y1;
 
 static void mark_dirty(uint64_t x, uint64_t y, uint64_t width, uint64_t height) {
-    if (!backbuffer || !width || !height) return;
+    if (!backbuffer || draw_base != backbuffer || !width || !height) return;
     uint64_t x1 = width > device.width - x ? device.width : x + width;
     uint64_t y1 = height > device.height - y ? device.height : y + height;
     if (!dirty) { dirty_x0 = x; dirty_y0 = y; dirty_x1 = x1; dirty_y1 = y1; dirty = true; }
@@ -61,12 +61,13 @@ bool gop_init(const boot_fb_t *fb) {
         return false;
     device = *fb;
     scanout_base = fb->base;
-    draw_base = fb->base;
+    draw_base = (backbuffer && fb == g_boot.fb) ? (void *)backbuffer : fb->base;
     ready = true;
     return true;
 }
 
 bool gop_available(void) { return ready; }
+bool gop_backbuffer_enabled(void) { return ready && backbuffer != NULL; }
 const boot_fb_t *gop_info(void) { return ready ? &device : NULL; }
 
 bool gop_enable_backbuffer(void) {
@@ -87,7 +88,7 @@ bool gop_enable_backbuffer(void) {
 }
 
 void gop_present(void) {
-    if (!ready || !backbuffer || !dirty) return;
+    if (!ready || !backbuffer || draw_base != backbuffer || !dirty) return;
     uint64_t bytes_pp = device.bpp == 24 ? 3 : 4;
     uint64_t row_bytes = (dirty_x1 - dirty_x0) * bytes_pp;
     for (uint64_t y = dirty_y0; y < dirty_y1; ++y) {

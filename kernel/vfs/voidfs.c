@@ -294,6 +294,35 @@ static void vfs_build_tree(void) {
                                    sizeof(version_data) - 1);
     if (version && etc) tree_add_child(etc, version);
 
+    /* etc/boot.conf */
+    static const char boot_conf_data[] =
+        "service /boot/calc.elf\n"
+        "service /boot/rhgdrv.dv\n"
+        "respawn /boot/simshell.elf\n";
+    vfs_node_t *boot_conf = new_node(VFS_REG, "boot.conf", boot_conf_data,
+                                     sizeof(boot_conf_data) - 1);
+    if (boot_conf && etc) tree_add_child(etc, boot_conf);
+
+    /* etc/test.conf */
+    static const char test_conf_data[] =
+        "service /boot/calc.elf\n"
+        "service /boot/rhgdrv.dv\n"
+        "oneshot /boot/ipc_test.elf\n"
+        "oneshot /boot/forkexec_test.elf\n"
+        "oneshot /boot/srv_test.elf\n"
+        "oneshot /boot/lifecycle_test.elf\n"
+        "oneshot /boot/vfs_test.elf\n"
+        "oneshot /boot/mm_test.elf\n"
+        "oneshot /boot/malloc_test.elf\n"
+        "oneshot /boot/tty_test.elf\n"
+        "oneshot /boot/dynamic_test.elf\n"
+        "oneshot /boot/cpurend_test.elf\n"
+        "oneshot /boot/sig_test.elf\n"
+        "respawn /boot/simshell.elf\n";
+    vfs_node_t *test_conf = new_node(VFS_REG, "test.conf", test_conf_data,
+                                     sizeof(test_conf_data) - 1);
+    if (test_conf && etc) tree_add_child(etc, test_conf);
+
     kprintf("[VFS] embedded tree ready: hello.txt, test.txt, etc/\n\r");
 }
 
@@ -618,7 +647,15 @@ int64_t sys_vfs_readdir(process_t *p, int fd, uint64_t ubuf) {
     /* iterate children; pos is the child cursor (0-based) */
     vfs_node_t *c = f->node->child;
     uint64_t idx = 0;
-    while (c && idx < f->pos) { c = c->sibling; idx++; }
+    while (c) {
+        if (kstreq(f->node->name, "etc") && (kstreq(c->name, "boot.conf") || kstreq(c->name, "test.conf"))) {
+            c = c->sibling;
+            continue;
+        }
+        if (idx == f->pos) break;
+        c = c->sibling;
+        idx++;
+    }
     if (!c) return 0;              /* end of directory */
 
     char name[VFS_NAME_MAX];

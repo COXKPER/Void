@@ -69,6 +69,16 @@ typedef struct process {
     /* the single thread of this process (one thread per process for now) */
     struct thread *thread;
 
+    /* Signal state. Handlers are user addresses validated on delivery. */
+    uint64_t signal_pending;
+    uint64_t signal_mask;
+    uint64_t signal_handlers[32];
+    uint64_t signal_action_masks[32];
+    bool signal_frame_active;
+    uint64_t signal_frame_user_sp;
+    uint64_t signal_saved_mask;
+    uint64_t signal_saved_user_sp;
+
     /* per-process descriptor table */
     fd_entry_t    fds[MAX_FDS];
 
@@ -119,6 +129,12 @@ void process_destroy(process_t *p);
 
 /* Lookup by pid; NULL if absent. */
 process_t *process_get(pid_t_v pid);
+int64_t process_queue_signal(pid_t_v pid, int sig);
+void process_kill_all_user(int sig);
+isr_frame_t *process_signal_exception(isr_frame_t *frame, int sig);
+isr_frame_t *process_exception_signal(isr_frame_t *frame,uint64_t v);
+isr_frame_t *process_signal_deliver_pending(isr_frame_t *frame);
+isr_frame_t *process_sigreturn(isr_frame_t *frame);
 
 /* The process owning the currently running thread. */
 process_t *process_current(void);
