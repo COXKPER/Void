@@ -74,41 +74,9 @@ void elf_init(void) {
 
 bool elf_nx_enabled(void) { return nx_ok; }
 
-/* ── embedded image table ────────────────────────────────────────────────
- * There is no VFS yet: every executable the kernel can run is a fixed name
- * built into .rodata by elf_blobs.asm.  execve() resolves the user's path
- * against this table; a real filesystem replaces it wholesale later. */
-elf_status_t elf_find_embedded(const char *name, const elf_blob_t *out) {
-    static const struct { const char *name;
-                          const uint8_t *start, *end; } blobs[] = {
-        { "init",       elf_init_start,          elf_init_end          },
-        { "elf_test",   elf_test_start,          elf_test_end          },
-        { "ipc_test",   elf_ipc_test_start,      elf_ipc_test_end      },
-        { "fork_test",  elf_forkexec_test_start, elf_forkexec_test_end },
-        { "calc",       elf_calc_start,          elf_calc_end          },
-        { "srv_test",   elf_srv_test_start,      elf_srv_test_end      },
-        { "lifecycle",  elf_lifecycle_test_start, elf_lifecycle_test_end },
-        { "vfs_test",   elf_vfs_test_start,      elf_vfs_test_end      },
-        { "mm_test",    elf_mm_test_start,       elf_mm_test_end       },
-        { "malloc_test", elf_malloc_test_start,   elf_malloc_test_end   },
-        { "ld-void.so", elf_ld_void_so_start,     elf_ld_void_so_end    },
-        { "dynamic_test", elf_dynamic_test_start, elf_dynamic_test_end },
-    };
-
-    if (!name || !out) return ELF_ERR_INVAL;
-
-    for (uint64_t i = 0; i < sizeof(blobs) / sizeof(blobs[0]); i++) {
-        const char *a = name, *b = blobs[i].name;
-        int diff = 0;
-        do { diff = *a - *b; if (*a) a++; if (*b) b++; } while (diff == 0 && *a && *b);
-        if (diff == 0) {
-            ((elf_blob_t *)out)->base = blobs[i].start;
-            ((elf_blob_t *)out)->size = (uint64_t)(blobs[i].end - blobs[i].start);
-            return ELF_OK;
-        }
-    }
-    return ELF_ERR_NOEXEC;
-}
+/* The dynamic linker is a kernel bootstrap image (the main ELF is now
+ * loaded by VFS, but its PT_INTERP still resolves this single trusted blob). */
+extern const uint8_t elf_ld_void_so_start[], elf_ld_void_so_end[];
 
 /* ── program header accessor ─────────────────────────────────────────────
  * Only ever called after elf_validate() has confirmed the whole table lies
@@ -474,13 +442,17 @@ elf_status_t elf_load_interp(const elf_loader_t *ctx, process_t *p,
     const char *base = ctx->interp;
     for (const char *c = ctx->interp; *c; c++)
         if (*c == '/') base = c + 1;
-
-    elf_blob_t blob = { 0, 0 };
-    elf_status_t es = elf_find_embedded(base, &blob);
-    if (es != ELF_OK) return es;
+    /* Only the kernel bootstrap linker is valid until user-space DSO loading
+     * and file-backed mappings exist. */
+    if (!base || !*base) return ELF_ERR_NOEXEC;
+    const char *expected = "ld-void.so";
+    const char *a = base, *b = expected;
+    while (*a && *b && *a == *b) { a++; b++; }
+    if (*a || *b) return ELF_ERR_NOEXEC;
 
     elf_loader_t ic;
-    es = elf_validate(blob.base, blob.size, &ic);
+    elf_status_t es = elf_validate(elf_ld_void_so_start,
+                                   (uint64_t)(elf_ld_void_so_end - elf_ld_void_so_start), &ic);
     if (es != ELF_OK) return es;
     if (ic.has_interp) return ELF_ERR_NOEXEC;   /* an interpreter must not recurse */
 

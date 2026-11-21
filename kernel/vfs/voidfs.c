@@ -84,6 +84,11 @@ static uint64_t kstrlen(const char *s) {
     return n;
 }
 
+static bool kstr_has_char(const char *s, char wanted) {
+    while (*s) { if (*s++ == wanted) return true; }
+    return false;
+}
+
 static bool kstreq(const char *a, const char *b) {
     if (!a || !b) return false;
     while (*a && *b) {
@@ -480,4 +485,135 @@ void voidfs_init(void) {
     g_root = NULL;
     kprintf("[VFS] voidfs init\n\r");
     vfs_build_tree();
+}
+
+/* Minimal, strict newc parser.  File payloads point into the boot module,
+ * which Limine keeps reserved for the kernel lifetime. */
+static bool cpio_hex8(const uint8_t *p, uint32_t *out) {
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        uint8_t c = p[i];
+        uint32_t digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else return false;
+        value = (value << 4) | digit;
+    }
+    *out = value;
+    return true;
+}
+
+bool voidfs_mount_initrd(const void *archive, uint64_t size) {
+    if (!archive || !g_root) return false;
+    const uint8_t *bytes = archive;
+    uint64_t offset = 0;
+    vfs_node_t *boot = new_node(VFS_DIR, "boot", NULL, 0);
+    if (!boot) return false;
+    bool saw_trailer = false;
+
+    while (offset < size) {
+        if (size - offset < 110 || bytes[offset] != '0' || bytes[offset + 1] != '7' ||
+            bytes[offset + 2] != '0' || bytes[offset + 3] != '7' ||
+            bytes[offset + 4] != '0' || bytes[offset + 5] != '1') return false;
+        const uint8_t *h = bytes + offset + 6;
+        uint32_t mode, file_size, name_size;
+        uint32_t checksum;
+        if (!cpio_hex8(h + 1 * 8, &mode) || !cpio_hex8(h + 6 * 8, &file_size) ||
+            !cpio_hex8(h + 11 * 8, &name_size) || name_size < 1 || name_size > VFS_NAME_MAX)
+            return false;
+        if (!cpio_hex8(h + 12 * 8, &checksum) || checksum != 0) return false;
+        uint64_t input_offset = offset;
+        if (input_offset > size || size - input_offset < 110 ||
+            name_size > size - input_offset - 110) return false;
+        const char *name = (const char *)(bytes + input_offset + 110);
+        if (name[name_size - 1] != '\0') return false;
+        offset = input_offset + 110 + name_size;
+        offset = (offset + 3) & ~3ULL;
+        if (offset > size || file_size > size - offset) return false;
+        const uint8_t *data = bytes + offset;
+        offset += file_size;
+        offset = (offset + 3) & ~3ULL;
+        if (offset > size) return false;
+        if (kstreq(name, "TRAILER!!!")) {
+            saw_trailer = file_size == 0 && offset == size;
+            break;
+        }
+
+        /* Store validated regular files flat under /boot; unsupported
+         * entry kinds are ignored. */
+        if (!name[0] || kstrlen(name) != name_size - 1) return false;
+        if ((mode & 0170000) != 0100000) continue;
+        const char *base = name;
+        for (const char *c = name; *c; c++) if (*c == '/') base = c + 1;
+        if (!base[0] || base[0] == '.' || kstrlen(base) >= VFS_NAME_MAX) return false;
+        if (tree_find_child(boot, base)) return false;
+        vfs_node_t *node = new_node(VFS_REG, base, (const char *)data, file_size);
+        if (!node || !tree_add_child(boot, node)) return false;
+    }
+    if (saw_trailer && tree_add_child(g_root, boot))
+        kprintf("[VFS] mounted newc initrd at /boot\n\r");
+    else
+        return false;
+    return saw_trailer;
+}
+
+bool voidfs_find_file(const char *path, const void **data, uint64_t *size) {
+    if (!path || !data || !size) return false;
+    int error = 0;
+    vfs_node_t *node = vfs_resolve_abs(path, &error);
+    if (!node || node->kind != VFS_REG) return false;
+    *data = node->data;
+    *size = node->size;
+    return true;
+}
+
+void *voidfs_read_file_alloc(const char *path, uint64_t *size_out) {
+    if (!path || !size_out) return NULL;
+    *size_out = 0;
+    int error = 0;
+    vfs_node_t *node = vfs_resolve_abs(path, &error);
+    if (!node || node->kind != VFS_REG) return NULL;
+    if (node->size == 0) return NULL;
+    uint8_t *copy = kmalloc(node->size);
+    if (!copy) return NULL;
+    for (uint64_t i = 0; i < node->size; i++) copy[i] = (uint8_t)node->data[i];
+    *size_out = node->size;
+    return copy;
+}
+
+int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image,
+                         uint64_t *size_out) {
+    if (!p || !image || !size_out) return -VE_INVAL;
+    char user_path[VFS_PATH_MAX];
+    int e = vfs_copy_user_path(p, upath, user_path, sizeof(user_path));
+    if (e) return -e;
+
+    /* Bare command names resolve through the executable directory. This is
+     * path policy, not a binary-name table: any ELF file in /boot is runnable.
+     * Explicit paths still use normal cwd-aware VFS resolution. */
+    char path[VFS_PATH_MAX];
+    const char *name = user_path;
+    if (!user_path[0]) return -VE_NOENT;
+    if (user_path[0] != '/' && !kstr_has_char(user_path, '/')) {
+        static const char prefix[] = "/boot/";
+        uint64_t n = sizeof(prefix) - 1;
+        for (uint64_t i = 0; i < n; i++) path[i] = prefix[i];
+        uint64_t len = kstrlen(name);
+        bool has_ext = len >= 4 && name[len-4] == '.' && name[len-3] == 'e' &&
+                       name[len-2] == 'l' && name[len-1] == 'f';
+        if (n + len + (has_ext ? 0 : 4) >= sizeof(path)) return -VE_NAMETOOLONG;
+        for (uint64_t i = 0; i < len; i++) path[n++] = name[i];
+        if (!has_ext) { path[n++]='.'; path[n++]='e'; path[n++]='l'; path[n++]='f'; }
+        path[n] = '\0';
+    } else {
+        uint64_t len = kstrlen(user_path);
+        for (uint64_t i = 0; i <= len; i++) path[i] = user_path[i];
+    }
+    char abs[VFS_PATH_MAX];
+    if (!vfs_absolutize(p, path, abs, sizeof(abs))) return -VE_NAMETOOLONG;
+    void *copy = voidfs_read_file_alloc(abs, size_out);
+    if (!copy) return -VE_NOENT;
+    *image = copy;
+    return 0;
 }

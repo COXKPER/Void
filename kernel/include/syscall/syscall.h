@@ -52,6 +52,11 @@ typedef struct process process_t;
 #define SYS_chdir                80
 #define SYS_readdir              89   /* Void-native (no Linux dirent)  */
 #define SYS_stat                318   /* Linux newfstatat shape         */
+/* Void-native extension range: intentionally outside Linux syscall IDs. */
+#define SYS_void_info           512   /* Returns Void kernel/ABI version */
+#define SYS_fb_info             513   /* Validated framebuffer metadata */
+#define SYS_fb_fill             514   /* Clipped RGB rectangle */
+#define VOID_ABI_VERSION        1
 
 /* ── errno values (negated on return, POSIX names) ───────────────────── */
 #define VE_PERM     1    /* EPERM  */

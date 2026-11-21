@@ -17,6 +17,7 @@
 #include <void/acpi.h>
 #include <dev/serial_drv.h>
 #include <dev/tty.h>
+#include <dev/kbd.h>
 #include <elf/elf.h>
 
 /* Forward declarations for subsystems */
@@ -26,30 +27,26 @@ extern void pmm_init(void);
 extern void vmm_init(void);
 extern void kheap_init(void);
 
-/* Ring-3 test blobs (kernel/proc/user_test.asm) */
-extern const uint8_t user_prog_start[], user_prog_end[];
-extern const uint8_t user_bad_start[],  user_bad_end[];
+extern const uint8_t elf_ld_void_so_start[], elf_ld_void_so_end[];
 
-/* ELF test images (kernel/elf/elf_blobs.asm) */
-extern const uint8_t elf_test_start[], elf_test_end[];
-extern const uint8_t elf_packed_start[], elf_packed_end[];
-extern const uint8_t elf_init_start[], elf_init_end[];
-extern const uint8_t elf_ipc_test_start[], elf_ipc_test_end[];
-extern const uint8_t elf_forkexec_test_start[], elf_forkexec_test_end[];
-extern const uint8_t elf_calc_start[], elf_calc_end[];
-extern const uint8_t elf_srv_test_start[], elf_srv_test_end[];
-extern const uint8_t elf_lifecycle_test_start[], elf_lifecycle_test_end[];
-extern const uint8_t elf_vfs_test_start[], elf_vfs_test_end[];
-extern const uint8_t elf_mm_test_start[], elf_mm_test_end[];
-extern const uint8_t elf_malloc_test_start[], elf_malloc_test_end[];
-extern const uint8_t elf_tty_test_start[], elf_tty_test_end[];
-extern const uint8_t elf_dynamic_test_start[], elf_dynamic_test_end[];
-
+static pid_t_v spawn_boot_elf(const char *name, pid_t_v parent) {
+    char path[64] = "/boot/";
+    uint64_t n = 6;
+    while (*name && n < sizeof(path) - 1) path[n++] = *name++;
+    if (n >= sizeof(path) - 4) return -VE_NAMETOOLONG;
+    path[n++] = '.'; path[n++] = 'e'; path[n++] = 'l'; path[n++] = 'f';
+    path[n] = '\0';
+    const void *image = NULL;
+    uint64_t size = 0;
+    if (!voidfs_find_file(path, &image, &size)) return -VE_NOENT;
+    return process_spawn_elf(image, size, parent);
+}
 /* ELF self-check (kernel/elf/elf_selftest.c) */
 uint32_t elf_selftest(const void *image, uint64_t size);
 
 /* ── timer IRQ → scheduler ───────────────────────────────────────────── */
 static isr_frame_t *timer_handler(isr_frame_t *frame) {
+    kbd_poll();
     return sched_tick(frame);
 }
 
@@ -97,23 +94,40 @@ static void test_address_space_isolation(void) {
     process_destroy(b);
 }
 
-/* ── init thread: spawns the init process and reaps it ──────────────────
- * Runs as a kernel thread owned by pid 0, spawning the first real userland
- * ELF process and waiting for it to exit. */
+/* ── init thread: spawns the init process, reaps it, then hands over to the
+ * shell once the boot regression suites have finished.
+ * Runs as a kernel thread owned by pid 0. */
+#define BOOT_MAX_CHILDREN 16
+static pid_t_v boot_children[BOOT_MAX_CHILDREN];
+static int     boot_child_count;
+
+static void track_boot_child(pid_t_v pid) {
+    if (pid > 0 && boot_child_count < BOOT_MAX_CHILDREN)
+        boot_children[boot_child_count++] = pid;
+}
+
+/* True once every tracked suite has exited AND been reaped (its slot is
+ * free again).  pid 0's idle loop does the reaping, so disappearance from
+ * the process table is the signal. */
+static bool boot_suites_done(void) {
+    for (int i = 0; i < boot_child_count; i++)
+        if (process_get(boot_children[i])) return false;
+    return true;
+}
+
 static void init_thread(void *arg) {
     (void)arg;
 
     kprintf("[init] Spawning first userland process...\n\r");
 
-    pid_t_v init_pid = process_spawn_elf(elf_init_start,
-                                        (uint64_t)(elf_init_end - elf_init_start),
-                                        0);
+    pid_t_v init_pid = spawn_boot_elf("init", 0);
     if (init_pid < 0) {
         kprintf("[init] ERROR: process_spawn_elf failed (%d)\n\r", (int)init_pid);
         return;
     }
 
     kprintf("[init] Userland process pid %u running.\n\r", (uint64_t)init_pid);
+    track_boot_child(init_pid);
 
     /* Reap init process. process_try_reap returns 0 while the child is still
      * running, so yield and retry rather than spinning on the CPU.
@@ -137,6 +151,41 @@ static void init_thread(void *arg) {
             sched_yield();
         }
     }
+
+    /* ── hand over to the interactive shell ────────────────────────────
+     * The boot regression suites share one console, so the prompt stays out
+     * of their output until every one of them has exited.  Then simshell
+     * owns the terminal for the rest of the boot. */
+    while (!boot_suites_done()) sched_yield();
+
+    kprintf("\n[init] Boot suites finished. Starting simshell...\n\r");
+    pid_t_v shell_pid = spawn_boot_elf("simshell", 0);
+    if (shell_pid < 0) {
+        kprintf("[init] ERROR: simshell spawn failed (%d)\n\r", (int)shell_pid);
+        return;
+    }
+    kprintf("[init] simshell pid %u running.\n\r", (uint64_t)shell_pid);
+
+    for (;;) {
+        int32_t status = 0;
+        pid_t_v r = process_try_reap(0, shell_pid, &status);
+        if (r > 0) {
+            kprintf("[init] simshell exited with status %u.\n\r",
+                    (uint64_t)(uint32_t)status);
+            /* The shell is the last thing on the console: respawn it so an
+             * accidental `exit` cannot leave the machine with no prompt. */
+            shell_pid = spawn_boot_elf("simshell", 0);
+            if (shell_pid < 0) return;
+            kprintf("[init] simshell restarted, pid %u.\n\r", (uint64_t)shell_pid);
+            continue;
+        }
+        if (r < 0) {
+            if (r != -VE_CHILD)
+                kprintf("[init] shell reap error: %d\n\r", (int)r);
+            return;
+        }
+        sched_yield();
+    }
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -144,10 +193,9 @@ static void init_thread(void *arg) {
  * ════════════════════════════════════════════════════════════════════════ */
 void NO_RETURN kernel_main(void) {
     serial_init();
-    console_init();
-    kprintf("[VoidOS] Bootstrapping...\n\r");
-
     boot_init();
+    if (!g_boot.fb) console_init();
+    kprintf("[VoidOS] Bootstrapping...\n\r");
 
     gdt_init();
     idt_init();
@@ -168,9 +216,23 @@ void NO_RETURN kernel_main(void) {
     acpi_selftest();
 
     voidfs_init();
+    for (uint64_t i = 0; i < g_boot.module_count; i++) {
+        const char *tag = g_boot.modules[i].cmdline;
+        if (!tag) continue;
+        if (tag[0] == 't' && tag[1] == 'y' && tag[2] == 'p' && tag[3] == 'e' && tag[4] == '=') {
+            tag += 5;
+            if (tag[0] == 'i' && tag[1] == 'n' && tag[2] == 'i' && tag[3] == 't' &&
+                tag[4] == 'r' && tag[5] == 'd' && tag[6] == '\0') {
+                if (!voidfs_mount_initrd(g_boot.modules[i].base, g_boot.modules[i].length))
+                    kprintf("[initrd] invalid archive; continuing with embedded VFS\n\r");
+                break;
+            }
+        }
+    }
     dev_init();
     serial_drv_register();
     tty_init();    /* line discipline on top of the serial console */
+    kbd_init();    /* PS/2 keyboard so the framebuffer console can be typed on */
 
     /* Phase 11 device registry regression: deterministic [DEV] checks,
      * no interrupts, runs before the scheduler exists. */
@@ -193,22 +255,20 @@ void NO_RETURN kernel_main(void) {
 
     /* Phase 7 IPC test: spawn and wait for completion */
     kprintf("[init] Spawning IPC test...\n\r");
-    pid_t_v ipc_test_pid = process_spawn_elf(elf_ipc_test_start,
-                                             (uint64_t)(elf_ipc_test_end - elf_ipc_test_start),
-                                             0);
+    pid_t_v ipc_test_pid = spawn_boot_elf("ipc_test", 0);
     if (ipc_test_pid > 0) {
         kprintf("[init] IPC test pid %u running.\n\r", (uint64_t)ipc_test_pid);
+        track_boot_child(ipc_test_pid);
     } else {
         kprintf("[init] ERROR: IPC test spawn failed (%d)\n\r", (int)ipc_test_pid);
     }
 
     /* Phase 8 fork/lifecycle test: spawn and wait for completion */
     kprintf("[init] Spawning fork/exec test...\n\r");
-    pid_t_v forkexec_pid = process_spawn_elf(elf_forkexec_test_start,
-                                             (uint64_t)(elf_forkexec_test_end - elf_forkexec_test_start),
-                                             0);
+    pid_t_v forkexec_pid = spawn_boot_elf("forkexec_test", 0);
     if (forkexec_pid > 0) {
         kprintf("[init] fork/exec test pid %u running.\n\r", (uint64_t)forkexec_pid);
+        track_boot_child(forkexec_pid);
     } else {
         kprintf("[init] ERROR: fork/exec test spawn failed (%d)\n\r", (int)forkexec_pid);
     }
@@ -217,9 +277,7 @@ void NO_RETURN kernel_main(void) {
      * that looks it up.  calc runs forever (never exits), so the client
      * discovers it via the kernel service registry and serves requests. */
     kprintf("[init] Spawning calc service...\n\r");
-    pid_t_v calc_pid = process_spawn_elf(elf_calc_start,
-                                         (uint64_t)(elf_calc_end - elf_calc_start),
-                                         0);
+    pid_t_v calc_pid = spawn_boot_elf("calc", 0);
     if (calc_pid > 0) {
         kprintf("[init] calc service pid %u running.\n\r", (uint64_t)calc_pid);
     } else {
@@ -227,11 +285,10 @@ void NO_RETURN kernel_main(void) {
     }
 
     kprintf("[init] Spawning service test client...\n\r");
-    pid_t_v srvtest_pid = process_spawn_elf(elf_srv_test_start,
-                                            (uint64_t)(elf_srv_test_end - elf_srv_test_start),
-                                            0);
+    pid_t_v srvtest_pid = spawn_boot_elf("srv_test", 0);
     if (srvtest_pid > 0) {
         kprintf("[init] service test pid %u running.\n\r", (uint64_t)srvtest_pid);
+        track_boot_child(srvtest_pid);
     } else {
         kprintf("[init] ERROR: service test spawn failed (%d)\n\r", (int)srvtest_pid);
     }
@@ -239,55 +296,50 @@ void NO_RETURN kernel_main(void) {
     /* Phase 9 lifecycle test: service registers → client round-trips → the
      * service exits (forked child dies) → the registry forgets the name. */
     kprintf("[init] Spawning lifecycle test...\n\r");
-    pid_t_v lifecycle_pid = process_spawn_elf(elf_lifecycle_test_start,
-                                              (uint64_t)(elf_lifecycle_test_end - elf_lifecycle_test_start),
-                                              0);
+    pid_t_v lifecycle_pid = spawn_boot_elf("lifecycle_test", 0);
     if (lifecycle_pid > 0) {
         kprintf("[init] lifecycle test pid %u running.\n\r", (uint64_t)lifecycle_pid);
+        track_boot_child(lifecycle_pid);
     } else {
         kprintf("[init] ERROR: lifecycle test spawn failed (%d)\n\r", (int)lifecycle_pid);
     }
 
     /* Phase 10 VFS test: open/read/close/cwd against the embedded tree. */
     kprintf("[init] Spawning VFS test...\n\r");
-    pid_t_v vfs_test_pid = process_spawn_elf(elf_vfs_test_start,
-                                             (uint64_t)(elf_vfs_test_end - elf_vfs_test_start),
-                                             0);
+    pid_t_v vfs_test_pid = spawn_boot_elf("vfs_test", 0);
     if (vfs_test_pid > 0) {
         kprintf("[init] VFS test pid %u running.\n\r", (uint64_t)vfs_test_pid);
+        track_boot_child(vfs_test_pid);
     } else {
         kprintf("[init] ERROR: VFS test spawn failed (%d)\n\r", (int)vfs_test_pid);
     }
 
     /* Phase 12 mm test: brk/sbrk/mmap/munmap + fork-heap isolation. */
     kprintf("[init] Spawning mm test...\n\r");
-    pid_t_v mm_test_pid = process_spawn_elf(elf_mm_test_start,
-                                            (uint64_t)(elf_mm_test_end - elf_mm_test_start),
-                                            0);
+    pid_t_v mm_test_pid = spawn_boot_elf("mm_test", 0);
     if (mm_test_pid > 0) {
         kprintf("[init] mm test pid %u running.\n\r", (uint64_t)mm_test_pid);
+        track_boot_child(mm_test_pid);
     } else {
         kprintf("[init] ERROR: mm test spawn failed (%d)\n\r", (int)mm_test_pid);
     }
 
     /* Phase 13 malloc test: userland allocator / libc runtime. */
     kprintf("[init] Spawning malloc test...\n\r");
-    pid_t_v malloc_test_pid = process_spawn_elf(elf_malloc_test_start,
-                                                (uint64_t)(elf_malloc_test_end - elf_malloc_test_start),
-                                                0);
+    pid_t_v malloc_test_pid = spawn_boot_elf("malloc_test", 0);
     if (malloc_test_pid > 0) {
         kprintf("[init] malloc test pid %u running.\n\r", (uint64_t)malloc_test_pid);
+        track_boot_child(malloc_test_pid);
     } else {
         kprintf("[init] ERROR: malloc test spawn failed (%d)\n\r", (int)malloc_test_pid);
     }
 
     /* Phase 14 TTY test: console splice from the user side. */
     kprintf("[init] Spawning tty test...\n\r");
-    pid_t_v tty_test_pid = process_spawn_elf(elf_tty_test_start,
-                                             (uint64_t)(elf_tty_test_end - elf_tty_test_start),
-                                             0);
+    pid_t_v tty_test_pid = spawn_boot_elf("tty_test", 0);
     if (tty_test_pid > 0) {
         kprintf("[init] tty test pid %u running.\n\r", (uint64_t)tty_test_pid);
+        track_boot_child(tty_test_pid);
     } else {
         kprintf("[init] ERROR: tty test spawn failed (%d)\n\r", (int)tty_test_pid);
     }
@@ -296,13 +348,32 @@ void NO_RETURN kernel_main(void) {
      * The kernel loads the PIE at ELF_DYN_BASE and the rtld (statically linked
      * ET_EXEC) runs first, relocates the PIE, then jumps to its entry. */
     kprintf("[init] Spawning dynamic-linker test...\n\r");
-    pid_t_v dynamic_pid = process_spawn_elf(elf_dynamic_test_start,
-                                            (uint64_t)(elf_dynamic_test_end - elf_dynamic_test_start),
-                                            0);
+    pid_t_v dynamic_pid = spawn_boot_elf("dynamic_test", 0);
     if (dynamic_pid > 0) {
         kprintf("[init] dynamic-linker test pid %u running.\n\r", (uint64_t)dynamic_pid);
+        track_boot_child(dynamic_pid);
     } else {
         kprintf("[init] ERROR: dynamic-linker test spawn failed (%d)\n\r", (int)dynamic_pid);
+    }
+
+    pid_t_v cpurend_pid = spawn_boot_elf("cpurend", 0);
+    if (cpurend_pid > 0) {
+        kprintf("[init] cpurend.dv service pid %u running.\n\r", (uint64_t)cpurend_pid);
+        pid_t_v test_pid = spawn_boot_elf("cpurend_test", 0);
+        if (test_pid > 0) track_boot_child(test_pid);
+        else kprintf("[init] ERROR: cpurend test spawn failed (%d)\n\r", (int)test_pid);
+    } else {
+        kprintf("[init] ERROR: cpurend.dv spawn failed (%d)\n\r", (int)cpurend_pid);
+    }
+
+    const void *lua_program = NULL;
+    uint64_t lua_program_size = 0;
+    if (voidfs_find_file("/boot/lua_sample.elf", &lua_program, &lua_program_size)) {
+        pid_t_v lua_pid = process_spawn_elf(lua_program, lua_program_size, 0);
+        kprintf("[initrd] Lua-compiled program %s (pid %u)\n\r",
+                lua_pid > 0 ? "started" : "failed", (uint64_t)(uint32_t)lua_pid);
+    } else {
+        kprintf("[initrd] no Lua sample ELF found\n\r");
     }
 
     sched_start();

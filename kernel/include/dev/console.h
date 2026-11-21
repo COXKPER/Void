@@ -1,10 +1,9 @@
 /* VoidOS — Console output routing layer
  *
- * Provides a unified kprintf that routes to VGA framebuffer or COM1 serial
- * based on kernel boot parameters (kout=vga or kout=serial).
- *
- * Default: kout=serial (for early debugging)
- * Later: kout=vga (production mode)
+ * One `kprintf` for the whole kernel.  Output goes to the GOP framebuffer
+ * when Limine supplied a usable 32-bit one, otherwise to COM1.  The
+ * framebuffer backend is also the target of the TTY device, so kernel log
+ * lines, user writes and line echo all share a single terminal.
  */
 #ifndef VOID_CONSOLE_H
 #define VOID_CONSOLE_H 1
@@ -17,23 +16,35 @@ typedef enum {
     KOUT_VGA    = 1,   /* GOP framebuffer */
 } kout_backend_t;
 
-/* ── initialization and configuration ────────────────────────────────────── */
-
-/* Parse kernel boot parameters and set kprintf output backend.
- * Called early from kernel_main before any kprintf output.
- * Respects kout=serial or kout=vga from boot command line (if available).
- * Default: KOUT_SERIAL (diagnostic mode). */
+/* Pick the backend (VGA when the framebuffer is usable) and clear the screen. */
 void console_init(void);
 
-/* Get the current output backend. */
+/* Get or force the current output backend (forcing is for debugging). */
 kout_backend_t console_get_backend(void);
-
-/* Force the output backend (for testing/debugging). */
 void console_set_backend(kout_backend_t backend);
 
+/* Write one byte through the active backend.  '\n', '\r' and backspace are
+ * interpreted by the framebuffer backend; the serial backend is raw. */
+void console_putchar(char c);
+
+/* Blank the screen (framebuffer only) and home the cursor. */
+void console_clear(void);
+
+/* Serialise a whole message so concurrent writers cannot interleave. */
+void console_lock(void);
+void console_unlock(void);
+void console_write(const char *s, uint64_t n);
+
+/* Set the framebuffer background colour from 0xRRGGBB. */
+void console_set_bg(uint32_t rgb);
+/* Fill a clipped RGB rectangle on the framebuffer; returns -errno on failure. */
+int console_fb_fill_rect(uint64_t x, uint64_t y, uint64_t width, uint64_t height,
+                         uint32_t rgb);
+
 /* ── kprintf — unified kernel printf ──────────────────────────────────────
- * Routes formatted output through the selected backend.
- * Supported: %d %u %x %p %s %c %%  */
+ * Supported: %d %u %x %p %s %c %% with optional zero-padded field width.
+ * `%d` reads an int, `%u`/`%x`/`%p` read uint64_t. */
 void kprintf(const char *fmt, ...);
+void kprintf_va(const char *fmt, __builtin_va_list ap);
 
 #endif /* VOID_CONSOLE_H */

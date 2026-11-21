@@ -1,0 +1,7 @@
+DejaVu Sans Mono bitmap glyphs
+
+Generated from DejaVu Sans Mono Book by tools/gen_font.py using Pillow.
+DejaVu changes are public domain. The upstream font includes Bitstream Vera
+and Arev contributions; their copyright and redistribution terms are in
+https://dejavu-fonts.github.io/License.html. A derived font name must not
+contain Bitstream, Vera, Arev, or Tavmjong Bah.

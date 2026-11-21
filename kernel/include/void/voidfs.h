@@ -17,6 +17,16 @@
 /* Boot the embedded filesystem: build the readonly tree rooted at "/".
  * Call once during kernel init, after the heap is online. */
 void voidfs_init(void);
+/* Add a validated newc initrd as /boot; malformed archives are rejected. */
+bool voidfs_mount_initrd(const void *archive, uint64_t size);
+bool voidfs_find_file(const char *path, const void **data, uint64_t *size);
+/* Copy a regular file into kernel-owned storage for ELF validation/loading.
+ * The returned buffer is kmalloc-owned and released with kfree(). */
+void *voidfs_read_file_alloc(const char *path, uint64_t *size_out);
+/* Resolve a user exec path using the caller's cwd and copy the file into
+ * kernel memory. Returns -VE_* or 0 and an owned buffer. */
+int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image,
+                         uint64_t *size_out);
 
 /* Per-process fd table is the only handle the syscalls expose; the VFS
  * keeps zero state of its own beyond the tree.  All user pointers are

@@ -15,6 +15,8 @@
 #include <dev/serial.h>
 #include <dev/serial_drv.h>
 #include <dev/tty.h>
+#include <dev/console.h>
+#include <void/fb.h>
 #include <void/boot.h>
 #include <void/voidfs.h>
 #include <ipc/ipc.h>
@@ -368,6 +370,49 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
     case SYS_getpid:
         frame->rax = p ? (uint64_t)(int64_t)p->pid : (uint64_t)(int64_t)-VE_PERM;
         return frame;
+
+    case SYS_void_info:
+        /* Pack kernel major/minor in low 32 bits and ABI version high. */
+        frame->rax = ((uint64_t)VOID_ABI_VERSION << 32) | 0x00010000ULL;
+        return frame;
+
+    case SYS_fb_info: {
+        if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        if (!user_range_ok(p, frame->rdi, sizeof(void_fb_info_t), true)) {
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+            return frame;
+        }
+        void_fb_info_t info = {0};
+        if (g_boot.fb) {
+            boot_fb_t *fb = g_boot.fb;
+            info.width = fb->width;
+            info.height = fb->height;
+            info.pitch = fb->pitch;
+            info.bpp = fb->bpp;
+            info.red_mask_size = fb->red_mask_size;
+            info.red_mask_shift = fb->red_mask_shift;
+            info.green_mask_size = fb->green_mask_size;
+            info.green_mask_shift = fb->green_mask_shift;
+            info.blue_mask_size = fb->blue_mask_size;
+            info.blue_mask_shift = fb->blue_mask_shift;
+            info.available = 1;
+        }
+        frame->rax = copy_to_user(p, frame->rdi, &info, sizeof(info))
+                   ? 0 : (uint64_t)(int64_t)-VE_FAULT;
+        return frame;
+    }
+
+    case SYS_fb_fill: {
+        if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        uint32_t rect[5];
+        if (!copy_from_user(p, rect, frame->rdi, sizeof(rect))) {
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+            return frame;
+        }
+        frame->rax = (uint64_t)(int64_t)console_fb_fill_rect(
+            rect[0], rect[1], rect[2], rect[3], rect[4]);
+        return frame;
+    }
 
     case SYS_sched_yield:
         frame->rax = 0;
