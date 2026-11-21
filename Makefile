@@ -31,7 +31,11 @@ override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
+# ── userland ELF images ─────────────────────────────────────────────────
 UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/dynamic_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf
+
+PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/cpurend.elf build/system/rhgdrv.dv
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/cpurend_test.elf
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -50,7 +54,7 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc iso userland system initrd
+.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc iso userland system initrd test-initrd
 all: $(ISO)
 check-font:
 	python3 tools/gen_font.py
@@ -84,10 +88,26 @@ build/system/lua_sample.asm: tools/compiler/sample.lua tools/compiler/compiler.p
 build/system/lua_sample.elf: build/system/lua_sample.asm
 	fasm $< $@
 
-# ── initrd ─────────────────────────────────────────────────────────────
-INITRD_ELFS := $(filter-out build/system/elf_packed.elf,$(UELF)) build/system/lua_sample.elf
+# ── production initrd (regression suites are opt-in) ────────────────────
+INITRD_ELFS := $(PRODUCTION_ELFS) build/system/lua_sample.elf
+TEST_INITRD_ELFS := $(INITRD_ELFS) $(TEST_ELFS)
 build/voidos.initrd: $(INITRD_ELFS) tools/mkinitrd.py
 	python3 tools/mkinitrd.py $@ $(INITRD_ELFS)
+
+build/voidos-test.initrd: $(TEST_INITRD_ELFS) tools/mkinitrd.py
+	python3 tools/mkinitrd.py $@ $(TEST_INITRD_ELFS)
+
+build/voidos-test.iso: $(KERNEL) build/voidos-test.initrd
+	@rm -rf build/test_iso_root
+	@mkdir -p build/test_iso_root/boot build/test_iso_root/EFI/BOOT
+	@cp $(KERNEL) build/test_iso_root/boot/voidos.elf
+	@cp build/voidos-test.initrd build/test_iso_root/boot/initrd.cpio
+	@cp scripts/limine-test.conf build/test_iso_root/boot/limine.conf
+	@cp limine/limine-bios.sys limine/limine-bios-cd.bin limine/limine-uefi-cd.bin build/test_iso_root/boot/
+	@cp limine/BOOTX64.EFI limine/BOOTIA32.EFI build/test_iso_root/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J -b boot/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table --efi-boot boot/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label build/test_iso_root -o $@
+
+test-initrd: build/voidos-test.initrd
 
 initrd: build/voidos.initrd
 
@@ -257,13 +277,12 @@ run-uefi: $(ISO)
 
 # Screenshot the framebuffer over QEMU's monitor and require it to decode back
 # to the serial log: catches glyph/cursor bugs the compiler cannot see.
-check-fb: $(ISO)
-	python3 tools/check_fb.py --iso $(ISO)
+check-fb: build/voidos-test.iso
+	python3 tools/check_fb.py --iso build/voidos-test.iso
 
 test-rtc:
 	$(CC) -std=c2x -Wall -Wextra -Ikernel/include tools/test_rtc.c kernel/dev/rtc.c -o build/test_rtc
 	build/test_rtc
-
 test-simshell: $(ISO)
 	python3 tools/test_simshell.py --iso $(ISO)
 

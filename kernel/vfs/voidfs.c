@@ -26,6 +26,16 @@
 #include <syscall/syscall.h>
 #include <mm/kheap.h>
 #include <dev/serial.h>
+#include <void/boot.h>
+#include <void/acpi.h>
+#include <void/power.h>
+#include <void/fb.h>
+#include <dev/console.h>
+#include <mm/pmm.h>
+#include <dev/tty.h>
+#include <dev/kbd.h>
+
+void power_request_init(uint32_t kind);
 
 /* ── limits ───────────────────────────────────────────────────────────── */
 #define VFS_PATH_MAX   512        /* absolute path incl. NUL              */
@@ -43,7 +53,12 @@
 typedef enum {
     VFS_REG = 0,       /* regular file  */
     VFS_DIR = 1,       /* directory    */
+    VFS_SPECIAL = 2,   /* generated kernel/device file */
 } vfs_kind_t;
+
+typedef enum { SPECIAL_NULL, SPECIAL_ZERO, SPECIAL_MEMINFO, SPECIAL_UPTIME,
+               SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_TTY,
+               SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD } vfs_special_t;
 
 typedef struct vfs_node {
     vfs_kind_t  kind;
@@ -53,6 +68,7 @@ typedef struct vfs_node {
     struct vfs_node *sibling;        /* next sibling    */
     const char  *data;               /* file contents (readonly) */
     uint64_t    size;
+    vfs_special_t special;
 } vfs_node_t;
 
 /* ── open-file object (the fd layer's `object`) ─────────────────────────
@@ -98,7 +114,36 @@ static bool kstreq(const char *a, const char *b) {
     return *a == *b;
 }
 
-/* ── user-string + cwd helpers ────────────────────────────────────────── */
+static void append_text(char *b, uint64_t cap, uint64_t *n, const char *s) {
+    while (*s && *n + 1 < cap) b[(*n)++] = *s++;
+}
+static void append_u64(char *b, uint64_t cap, uint64_t *n, uint64_t v) {
+    char t[24]; uint32_t m=0;
+    do { t[m++] = (char)('0' + v%10); v/=10; } while(v && m<sizeof(t));
+    while(m && *n+1<cap) b[(*n)++]=t[--m];
+}
+static uint64_t special_text(vfs_special_t kind, char *b, uint64_t cap) {
+    uint64_t n=0;
+    if(kind==SPECIAL_CMDLINE) append_text(b,cap,&n,g_boot.cmdline?g_boot.cmdline:"");
+    else if(kind==SPECIAL_MEMINFO) {
+        append_text(b,cap,&n,"MemTotal: "); append_u64(b,cap,&n,g_boot.total_usable_memory/1024); append_text(b,cap,&n," kB\nMemFree: "); append_u64(b,cap,&n,pmm_free_count()*PAGE_SIZE/1024); append_text(b,cap,&n," kB\nMemAvailable: "); append_u64(b,cap,&n,pmm_free_count()*PAGE_SIZE/1024); append_text(b,cap,&n," kB\n");
+    } else if(kind==SPECIAL_UPTIME) {
+        uint64_t ticks=ktime_ticks(); append_u64(b,cap,&n,ticks/100); append_text(b,cap,&n,"."); uint64_t frac=(ticks%100); if(frac<10)append_text(b,cap,&n,"0"); append_u64(b,cap,&n,frac); append_text(b,cap,&n," "); append_u64(b,cap,&n,ticks/100); append_text(b,cap,&n,"."); if(frac<10)append_text(b,cap,&n,"0"); append_u64(b,cap,&n,frac); append_text(b,cap,&n,"\n");
+    } else if(kind==SPECIAL_CPUINFO) append_text(b,cap,&n,"processor: 0\narchitecture: x86_64\ncores: 1\n");
+    else if(kind==SPECIAL_STATUS) {
+        process_t *p=process_get(1);
+        append_text(b,cap,&n,"Name: simshell\nState: ");
+        if(!p) append_text(b,cap,&n,"exited\nPid: 1\nPPid: 0\nVmSize: 0 kB\n");
+        else {
+            append_text(b,cap,&n,p->state==PROC_RUNNING?"running\n":p->state==PROC_READY?"ready\n":p->state==PROC_BLOCKED?"blocked\n":p->state==PROC_ZOMBIE?"zombie\n":"unknown\n");
+            append_text(b,cap,&n,"Pid: 1\nPPid: 0\nVmSize: "); append_u64(b,cap,&n,(uint64_t)p->umap_count*PAGE_SIZE/1024); append_text(b,cap,&n," kB\n");
+        }
+    }
+    if(n<cap)b[n]='\0';
+    return n;
+}
+
+
 
 /* Copy a NUL-terminated user string into `out` (cap bytes incl. NUL), one
  * byte at a time, validating each byte's page as it goes.  Returns 0 for a
@@ -149,6 +194,7 @@ static vfs_node_t *new_node(vfs_kind_t kind, const char *name,
     n->parent = NULL;
     n->data = data;
     n->size = size;
+    n->special = SPECIAL_NULL;
     /* copy the name (bounded) */
     uint64_t i = 0;
     while (name[i] && i < VFS_NAME_MAX - 1) { n->name[i] = name[i]; i++; }
@@ -199,7 +245,32 @@ static void vfs_build_tree(void) {
     g_root = root;
 
     vfs_node_t *dev = new_node(VFS_DIR, "dev", NULL, 0);
+    vfs_node_t *proc = new_node(VFS_DIR, "proc", NULL, 0);
+    vfs_node_t *sys = new_node(VFS_DIR, "sys", NULL, 0);
+    vfs_node_t *power = new_node(VFS_DIR, "power", NULL, 0);
     if (dev) tree_add_child(root, dev);
+    if (proc) tree_add_child(root, proc);
+    if (sys) tree_add_child(root, sys);
+    if (power && sys) tree_add_child(sys,power);
+#define SPECIAL_FILE(parent, nm, kind) do { \
+    vfs_node_t *sn = new_node(VFS_SPECIAL, nm, NULL, 0); \
+    if (sn && parent) { sn->special = kind; tree_add_child(parent, sn); } \
+} while (0)
+    SPECIAL_FILE(dev, "null", SPECIAL_NULL);
+    SPECIAL_FILE(dev, "zero", SPECIAL_ZERO);
+    vfs_node_t *tty = new_node(VFS_SPECIAL, "tty", NULL, 0);
+    if (tty && dev) { tty->special = SPECIAL_TTY; tree_add_child(dev,tty); }
+    SPECIAL_FILE(dev, "kbd", SPECIAL_KBD);
+    SPECIAL_FILE(dev, "fb0", SPECIAL_FB);
+    SPECIAL_FILE(proc, "meminfo", SPECIAL_MEMINFO);
+    SPECIAL_FILE(proc, "uptime", SPECIAL_UPTIME);
+    SPECIAL_FILE(proc, "cmdline", SPECIAL_CMDLINE);
+    SPECIAL_FILE(proc, "cpuinfo", SPECIAL_CPUINFO);
+    vfs_node_t *piddir = new_node(VFS_DIR,"1",NULL,0);
+    if(piddir && proc) tree_add_child(proc,piddir);
+    SPECIAL_FILE(piddir, "status", SPECIAL_STATUS);
+    SPECIAL_FILE(power, "state", SPECIAL_POWER);
+#undef SPECIAL_FILE
 
     /* hello.txt */
     static const char hello_data[] = "Hello, VoidOS!\n";
@@ -311,10 +382,12 @@ int64_t sys_vfs_open(process_t *p, uint64_t upath, int flags) {
     vfs_node_t *node = vfs_resolve_abs(abs, &err);
     if (!node) return (int64_t)err;
 
-    /* the tree is readonly: a regular file must be opened read-only, a
-     * directory must be opened read-only (for readdir) too */
-    if ((flags & O_ACC_MODE) != O_RDONLY) return -VE_ACCES;
-
+    if ((flags & O_ACC_MODE) != O_RDONLY && node->kind != VFS_SPECIAL) return -VE_ACCES;
+    if (node->kind == VFS_SPECIAL && (flags & O_ACC_MODE) == O_RDWR) return -VE_ACCES;
+    if (node->kind == VFS_SPECIAL && (flags & O_ACC_MODE) == O_WRONLY &&
+        node->special != SPECIAL_NULL && node->special != SPECIAL_ZERO && node->special != SPECIAL_TTY &&
+        (node->special != SPECIAL_POWER || p->pid != 1)) return -VE_PERM;
+    if ((flags & O_ACC_MODE) == O_RDONLY && node->special == SPECIAL_POWER) return -VE_ACCES;
     vfs_file_t *f = kmalloc(sizeof(vfs_file_t));
     if (!f) return -VE_NOMEM;
     f->node = node;
@@ -342,9 +415,45 @@ int64_t sys_vfs_read(process_t *p, int fd, uint64_t ubuf, uint64_t count) {
     if (p->fds[fd].type != FD_VFS) return -VE_BADF;
     vfs_file_t *f = (vfs_file_t *)p->fds[fd].object;
     if (!f) return -VE_BADF;
+    if (f->node->kind == VFS_SPECIAL) {
+        if (f->node->special == SPECIAL_NULL) return 0;
+        if (f->node->special == SPECIAL_POWER) return -VE_ACCES;
+        if (f->node->special == SPECIAL_TTY) {
+            uint8_t staging[VFS_STAGING_SIZE];
+            int r=tty_read((uint64_t)(uintptr_t)staging,count>sizeof(staging)?sizeof(staging):count);
+            if(r<0)return r;
+            if(r && !copy_to_user(p,ubuf,staging,(uint64_t)r))return -VE_FAULT;
+            return r;
+        }
+        if (f->node->special == SPECIAL_KBD) {
+            uint64_t done=0;
+            while(done<count) { int ch=kbd_getchar(); if(ch<0)break; uint8_t c=(uint8_t)ch;
+                if(!copy_to_user(p,ubuf+done,&c,1))return done?(int64_t)done:-VE_FAULT;
+                done++;
+            }
+            return (int64_t)done;
+        }
+        if (f->node->special == SPECIAL_FB) return -VE_IO;
+        if (f->node->special == SPECIAL_ZERO) {
+            uint8_t zeros[VFS_STAGING_SIZE] = {0};
+            uint64_t done=0;
+            while (done < count) {
+                uint64_t n=count-done; if (n>sizeof(zeros)) n=sizeof(zeros);
+                if (!copy_to_user(p,ubuf+done,zeros,n)) return done ? (int64_t)done : -VE_FAULT;
+                done += n;
+            }
+            f->pos += done; return (int64_t)done;
+        }
+        char generated[256];
+        uint64_t size=special_text(f->node->special,generated,sizeof(generated));
+        if (f->pos >= size) return 0;
+        uint64_t n=size-f->pos; if(n>count)n=count;
+        if(!copy_to_user(p,ubuf,generated+f->pos,n))return -VE_FAULT;
+        f->pos+=n; return (int64_t)n;
+    }
     if (f->node->kind != VFS_REG) return -VE_ISDIR;
 
-    if (f->pos >= f->node->size) return 0;     /* EOF */
+    if (f->pos >= f->node->size) return 0;
     uint64_t avail = f->node->size - f->pos;
     if (count > avail) count = avail;
 
@@ -362,8 +471,47 @@ int64_t sys_vfs_write(process_t *p, int fd, uint64_t ubuf, uint64_t count) {
     if (p->fds[fd].type != FD_VFS) return -VE_BADF;
     vfs_file_t *f = (vfs_file_t *)p->fds[fd].object;
     if (!f) return -VE_BADF;
+    if (f->node->kind == VFS_SPECIAL) {
+            if (f->node->special == SPECIAL_NULL || f->node->special == SPECIAL_ZERO) { return (int64_t)count; }
+        if (f->node->special == SPECIAL_TTY) {
+            uint8_t staging[VFS_STAGING_SIZE]; uint64_t done=0;
+            while(done<count) { uint64_t n=count-done; if(n>sizeof(staging))n=sizeof(staging);
+                if(!copy_from_user(p,staging,ubuf+done,n))return done?(int64_t)done:-VE_FAULT;
+                int r=tty_write((const char *)staging,n); if(r<0)return done?(int64_t)done:r; done+=(uint64_t)r;
+            }
+            return (int64_t)done;
+        }
+        if (f->node->special == SPECIAL_FB) return -VE_IO;
+        if (f->node->special == SPECIAL_POWER) {
+            if (p->pid != 1) return -VE_PERM;
+            char cmd[32]; if(count==0)return 0; if(count>=sizeof(cmd))return -VE_INVAL;
+            if(!copy_from_user(p,cmd,ubuf,count))return -VE_FAULT;
+            while(count && (cmd[count-1]=='\n'||cmd[count-1]=='\r'))count--;
+            cmd[count]='\0';
+            if(kstreq(cmd,"reboot")) { power_request_init(1); return (int64_t)count; }
+            if(kstreq(cmd,"poweroff")||kstreq(cmd,"shutdown")) { power_request_init(2); return (int64_t)count; }
+            return -VE_INVAL;
+        }
+    }
     (void)ubuf; (void)count;
     return -VE_ACCES;          /* tree is readonly */
+}
+
+int64_t sys_vfs_ioctl(process_t *p, int fd, uint64_t request, uint64_t arg) {
+    if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type != FD_VFS) return -VE_BADF;
+    vfs_file_t *f=(vfs_file_t *)p->fds[fd].object;
+    if (!f || f->node->kind != VFS_SPECIAL || f->node->special != SPECIAL_FB) return -VE_BADF;
+    if (request != VOID_FB_GET_INFO) return -VE_INVAL;
+    if (!user_range_ok(p,arg,sizeof(void_fb_info_t),true)) return -VE_FAULT;
+    void_fb_info_t info={0};
+    if (g_boot.fb) {
+        info.width=g_boot.fb->width; info.height=g_boot.fb->height; info.pitch=g_boot.fb->pitch; info.bpp=g_boot.fb->bpp;
+        info.red_mask_size=g_boot.fb->red_mask_size; info.red_mask_shift=g_boot.fb->red_mask_shift;
+        info.green_mask_size=g_boot.fb->green_mask_size; info.green_mask_shift=g_boot.fb->green_mask_shift;
+        info.blue_mask_size=g_boot.fb->blue_mask_size; info.blue_mask_shift=g_boot.fb->blue_mask_shift;
+        info.available=1;
+    }
+    return copy_to_user(p,arg,&info,sizeof(info)) ? 0 : -VE_FAULT;
 }
 
 /* sys_close on a VFS fd: release the file object, free the slot. */
@@ -388,7 +536,9 @@ int64_t sys_vfs_lseek(process_t *p, int fd, int64_t offset, int whence) {
     if (p->fds[fd].type != FD_VFS) return -VE_BADF;
     vfs_file_t *f = (vfs_file_t *)p->fds[fd].object;
     if (!f) return -VE_BADF;
-    if (f->node->kind != VFS_REG) return -VE_ISDIR;
+    if (f->node->kind == VFS_SPECIAL && f->node->special != SPECIAL_ZERO && f->node->special != SPECIAL_NULL && f->node->special != SPECIAL_POWER)
+        f->node->size = special_text(f->node->special,(char[256]){0},256);
+    if (f->node->kind != VFS_REG && f->node->kind != VFS_SPECIAL) return -VE_ISDIR;
 
     int64_t npos;
     switch (whence) {

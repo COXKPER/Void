@@ -19,6 +19,7 @@
 #include <dev/serial_drv.h>
 #include <dev/tty.h>
 #include <dev/kbd.h>
+#include <void/power.h>
 #include <elf/elf.h>
 
 /* Forward declarations for subsystems */
@@ -128,47 +129,33 @@ static bool boot_suites_done(void) {
     return true;
 }
 
+static bool g_run_boot_tests;
+static volatile bool g_power_request_pending;
+static volatile uint32_t g_power_request_kind;
+
+void power_request_init(uint32_t kind) {
+    g_power_request_kind = kind;
+    g_power_request_pending = true;
+}
+
 static void init_thread(void *arg) {
     (void)arg;
 
-    kprintf("[init] Spawning first userland process...\n\r");
-
-    pid_t_v init_pid = spawn_boot_elf("init", 0);
-    if (init_pid < 0) {
-        kprintf("[init] ERROR: process_spawn_elf failed (%d)\n\r", (int)init_pid);
-        return;
-    }
-
-    kprintf("[init] Userland process pid %u running.\n\r", (uint64_t)init_pid);
-    track_boot_child(init_pid);
-
-    /* Reap init process. process_try_reap returns 0 while the child is still
-     * running, so yield and retry rather than spinning on the CPU.
-     * -VE_CHILD means the pid-0 idle reaper already reclaimed it — a normal
-     * completion, not an error, so treat it as success. */
-    while (1) {
-        int32_t status = 0;
-        pid_t_v r = process_try_reap(0, init_pid, &status);
-        if (r > 0) {
-            kprintf("[init] Process exited with status %u.\n\r",
-                    (uint64_t)(uint32_t)status);
-            break;
-        } else if (r < 0) {
-            if (r == -VE_CHILD) {
-                kprintf("[init] Init process already reaped by idle loop.\n\r");
-            } else {
-                kprintf("[init] Reap error: %d\n\r", (int)r);
-            }
-            break;
+    if (g_run_boot_tests) {
+        kprintf("[init] Spawning first userland process...\n\r");
+        pid_t_v init_pid = spawn_boot_elf("init", 0);
+        if (init_pid < 0) {
+            kprintf("[init] ERROR: process_spawn_elf failed (%d)\n\r", (int)init_pid);
         } else {
-            sched_yield();
+            kprintf("[init] Userland process pid %u running.\n\r", (uint64_t)init_pid);
+            track_boot_child(init_pid);
+            int32_t status=0;
+            while (process_try_reap(0, init_pid, &status) == 0) sched_yield();
         }
+    } else {
+        kprintf("[init] Production supervisor starting simshell.\\n\\r");
     }
 
-    /* ── hand over to the interactive shell ────────────────────────────
-     * The boot regression suites share one console, so the prompt stays out
-     * of their output until every one of them has exited.  Then simshell
-     * owns the terminal for the rest of the boot. */
     while (!boot_suites_done()) sched_yield();
 
     if (gop_available() && gop_enable_backbuffer()) {
@@ -178,7 +165,7 @@ static void init_thread(void *arg) {
         kprintf("[GOP] backbuffer allocation unavailable; using direct framebuffer\n\r");
     }
 
-    kprintf("\n[init] Boot suites finished. Starting simshell...\n\r");
+    kprintf("\n[init] Starting simshell...\n\r");
     pid_t_v shell_pid = spawn_boot_elf("simshell", 0);
     if (shell_pid < 0) {
         kprintf("[init] ERROR: simshell spawn failed (%d)\n\r", (int)shell_pid);
@@ -186,7 +173,24 @@ static void init_thread(void *arg) {
     }
     kprintf("[init] simshell pid %u running.\n\r", (uint64_t)shell_pid);
 
+    if (!g_run_boot_tests) {
+        pid_t_v service = spawn_boot_elf("calc", 0);
+        if (service > 0) kprintf("[init] calc service pid %u running.\n\r", (uint64_t)service);
+        service = spawn_boot_elf("rhgdrv.dv", 0);
+        if (service > 0) kprintf("[init] display service pid %u running.\n\r", (uint64_t)service);
+    }
+
     for (;;) {
+        if (g_power_request_pending) {
+            kprintf("[init] Power request received; terminating interactive children.\n\r");
+            for (int i=0; i<32; i++) {
+                int32_t status=0;
+                if (process_try_reap(0,-1,&status) == -VE_CHILD) break;
+                sched_yield();
+            }
+            if (g_power_request_kind == 1) x86_reboot();
+            acpi_poweroff();
+        }
         int32_t status = 0;
         pid_t_v r = process_try_reap(0, shell_pid, &status);
         if (r > 0) {
@@ -270,9 +274,27 @@ void NO_RETURN kernel_main(void) {
     process_init();
     syscall_init();
 
-    /* Regression test: address-space isolation */
-    test_address_space_isolation();
-
+    const char *cmdline = g_boot.cmdline;
+    bool run_tests = false;
+    if (cmdline) {
+        for (const char *s=cmdline; *s;) {
+            while (*s==' ' || *s=='\t') s++;
+            const char *t=s;
+            while (*s && *s!=' ' && *s!='\t') s++;
+            if ((s-t)==6 && t[0]=='t' && t[1]=='e' && t[2]=='s' && t[3]=='t' && t[4]=='=' && t[5]=='1')
+                run_tests = true;
+        }
+    }
+    g_run_boot_tests = run_tests;
+    if (run_tests) test_address_space_isolation();
+    if (!run_tests) {
+        kprintf("[VoidOS] Production boot: regression suites disabled (use test=1)\n\r");
+        sched_create_kthread(init_thread, NULL);
+        sched_start();
+        interrupts_enable();
+        kprintf("[VoidOS] Ready.\n\r");
+        for (;;) { __asm__ volatile("hlt"); int32_t st=0; while(process_try_reap(0,-1,&st)>0){} }
+    }
     sched_create_kthread(init_thread, NULL);
 
     /* Phase 7 IPC test: spawn and wait for completion */

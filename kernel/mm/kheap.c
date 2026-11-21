@@ -95,7 +95,8 @@ void *kmalloc(uint64_t size) {
             /* A remainder must fit its full header; 16 bytes alone only
              * leaves room for size, then the free/next fields fault at the
              * next unmapped page when the split lands near a boundary. */
-            if (remaining >= HEADER_SIZE) {
+            if (remaining >= HEADER_SIZE &&
+                (uint64_t)(uintptr_t)cur + HEADER_SIZE + size + HEADER_SIZE <= heap_top) {
                 block_t *rem = (block_t *)((uint8_t *)cur + HEADER_SIZE + size);
                 rem->size  = remaining;
                 rem->free  = true;
@@ -143,7 +144,8 @@ void *kmalloc(uint64_t size) {
 
     /* b is now the tail node holding bsz bytes; split and allocate. */
     uint64_t remaining = bsz - size - HEADER_SIZE;
-    if (remaining >= HEADER_SIZE) {
+    if (remaining >= HEADER_SIZE &&
+        (uint64_t)(uintptr_t)b + HEADER_SIZE + size + HEADER_SIZE <= heap_top) {
         block_t *rem = (block_t *)((uint8_t *)b + HEADER_SIZE + size);
         rem->size  = remaining;
         rem->free  = true;

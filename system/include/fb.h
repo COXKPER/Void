@@ -4,11 +4,11 @@
 #include <void/fb.h>
 
 static inline long sys_fb_info(void_fb_info_t *out) {
-    long ret;
-    __asm__ volatile ("syscall" : "=a"(ret)
-                     : "a"(SYS_fb_info), "D"((long)out)
-                     : "rcx", "r11", "memory");
-    return ret;
+    long fd=sys_open("/dev/fb0",O_RDONLY);
+    if(fd<0)return fd;
+    long r=sys_ioctl((int)fd,VOID_FB_GET_INFO,out);
+    sys_close((int)fd);
+    return r;
 }
 
 static inline long sys_fb_fill_rect(uint32_t x, uint32_t y, uint32_t width,

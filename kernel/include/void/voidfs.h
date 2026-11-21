@@ -50,6 +50,7 @@ void vfs_close_process_fds(process_t *p);
 int64_t sys_vfs_open(process_t *p, uint64_t upath, int flags);
 int64_t sys_vfs_read(process_t *p, int fd, uint64_t ubuf, uint64_t count);
 int64_t sys_vfs_write(process_t *p, int fd, uint64_t ubuf, uint64_t count);
+int64_t sys_vfs_ioctl(process_t *p, int fd, uint64_t request, uint64_t arg);
 int64_t sys_vfs_close(process_t *p, int fd);
 int64_t sys_vfs_lseek(process_t *p, int fd, int64_t offset, int whence);
 int64_t sys_vfs_chdir(process_t *p, uint64_t upath);

@@ -28,6 +28,8 @@
 #include <mm/pmm.h>          /* PAGE_SIZE */
 #include <elf/elf.h>         /* elf_nx_enabled() */
 
+void power_request_init(uint32_t kind);
+
 #define PAGE_MASK  (~(PAGE_SIZE - 1))
 
 /* ── sys_brk ─────────────────────────────────────────────────────────────
@@ -347,9 +349,10 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
     case SYS_reboot:
     case SYS_poweroff:
     case SYS_shutdown:
-        if (!p || p->pid == 0) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
-        if (nr == SYS_reboot) x86_reboot();
-        acpi_poweroff();
+        if (!p || p->pid != 1) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        power_request_init(nr == SYS_reboot ? 1 : 2);
+        frame->rax = 0;
+        return frame;
 
     case SYS_read:
         frame->rax = (uint64_t)sys_read(p, (int32_t)frame->rdi,
@@ -542,6 +545,8 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
         if (f < 0 || f >= MAX_FDS) { frame->rax = (uint64_t)(-VE_BADF); }
         else if (p && p->fds[f].type == FD_TTY)
             frame->rax = (uint64_t)(int64_t)tty_ioctl(frame->rsi, (void *)frame->rdx);
+        else if (p && p->fds[f].type == FD_VFS)
+            frame->rax = (uint64_t)(int64_t)sys_vfs_ioctl(p,f,frame->rsi,frame->rdx);
         else
             frame->rax = (uint64_t)(int64_t)-VE_BADF;
         return frame;

@@ -6,6 +6,7 @@
 
 #define SYS_fb_info 513
 #define SYS_fb_fill 514
+#define VOID_FB_GET_INFO 0x56460001UL
 
 typedef struct {
     uint64_t width;

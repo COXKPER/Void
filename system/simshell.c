@@ -95,9 +95,8 @@ static void prompt(void) {
 /* ── builtins ──────────────────────────────────────────────────────────── */
 static void builtin_help(void) {
     outs("builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot poweroff exit\n");
-    outs("anything else is exec'd from the embedded images:\n");
-    outs("  init elf_test ipc_test fork_test calc srv_test lifecycle\n");
-    outs("  vfs_test mm_test malloc_test dynamic_test\n");
+    outs("anything else is searched through PATH for an ELF image.\n");
+    outs("  production PATH: /binary:/system_binary:/boot\n");
     outs("free, df, lsfs show memory, filesystem use, and mounts\n");
 }
 
@@ -182,14 +181,11 @@ static void builtin_ver(void) {
 }
 
 static void builtin_free(void) {
-    void_mem_info_t info;
-    if (sys_mem_info(&info) < 0) { say_err("free", "memory statistics unavailable"); return; }
-    outs("Memory (KiB)\n");
-    outs("usable: "); outdec((long)(info.usable_bytes / 1024));
-    outs("  free: "); outdec((long)(info.free_bytes / 1024));
-    outs("  managed: ");
-    outdec((long)(info.managed_bytes / 1024));
-    outs("\n");
+    long fd=sys_open("/proc/meminfo",O_RDONLY);
+    if(fd<0){say_err("free","/proc/meminfo unavailable");return;}
+    char buf[256]; long n=sys_read((int)fd,buf,sizeof(buf)-1);
+    if(n>0){buf[n]='\0';outs(buf);} else say_err("free","cannot read /proc/meminfo");
+    sys_close((int)fd);
 }
 
 static void builtin_df(void) {
@@ -286,11 +282,10 @@ static void run_command(char *cmd) {
 static int dispatch(void) {
     char *cmd = 0, *arg = 0;
     if (!tokenize(&cmd, &arg)) return 1;
-
     if (set_path(arg)) return 1;
 
     if (seq(cmd, "exit") || seq(cmd, "quit")) return 0;
-    if (seq(cmd, "help"))      builtin_help();
+    else if (seq(cmd, "help")) builtin_help();
     else if (seq(cmd, "echo")) builtin_echo(arg);
     else if (seq(cmd, "pwd"))  builtin_pwd();
     else if (seq(cmd, "cd"))   builtin_cd(arg);
@@ -307,7 +302,7 @@ static int dispatch(void) {
 }
 
 int main(void) {
-    outs("\n[simshell] VoidOS simple shell.  'help' for commands.\n");
+    outs("\n[simshell] VoidOS simple shell. 'help' for commands.\n");
     for (;;) {
         prompt();
         long n = read_line();
