@@ -582,6 +582,23 @@ void *voidfs_read_file_alloc(const char *path, uint64_t *size_out) {
     return copy;
 }
 
+int64_t voidfs_read_exec_file_alloc(const char *path, void **data, uint64_t *size_out) {
+    if (!path || !data || !size_out) return -VE_INVAL;
+    *data = NULL;
+    *size_out = 0;
+    int error = 0;
+    vfs_node_t *node = vfs_resolve_abs(path, &error);
+    if (!node) return error;
+    if (node->kind == VFS_DIR) return -VE_ISDIR;
+    if (node->size == 0) return -VE_NOEXEC;
+    void *copy = kmalloc(node->size);
+    if (!copy) return -VE_NOMEM;
+    for (uint64_t i = 0; i < node->size; i++) ((uint8_t *)copy)[i] = (uint8_t)node->data[i];
+    *data = copy;
+    *size_out = node->size;
+    return 0;
+}
+
 int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image,
                          uint64_t *size_out) {
     if (!p || !image || !size_out) return -VE_INVAL;
@@ -612,8 +629,5 @@ int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image,
     }
     char abs[VFS_PATH_MAX];
     if (!vfs_absolutize(p, path, abs, sizeof(abs))) return -VE_NAMETOOLONG;
-    void *copy = voidfs_read_file_alloc(abs, size_out);
-    if (!copy) return -VE_NOENT;
-    *image = copy;
-    return 0;
+    return voidfs_read_exec_file_alloc(abs, image, size_out);
 }

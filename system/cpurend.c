@@ -14,6 +14,14 @@
 #include <svc.h>
 #include <render.h>
 
+#ifdef RHGDRV
+#define DRIVER_SERVICE_NAME "gpu.rhgdrv"
+#define DRIVER_LABEL "rhgdrv.dv (Red Hat Graphics Driver)"
+#else
+#define DRIVER_SERVICE_NAME CPUREND_SERVICE_NAME
+#define DRIVER_LABEL "cpurend.dv"
+#endif
+
 #define CPUREND_INFO_BYTES 40u
 
 static uint32_t get32(const uint8_t *p) {
@@ -82,19 +90,21 @@ static void serve(int endpoint) {
 int main(void) {
     long endpoint = ipc_endpoint_create();
     if (endpoint < 0) return 1;
-    long r = sr_register(CPUREND_SERVICE_NAME, (int)endpoint);
+    long r = sr_register(DRIVER_SERVICE_NAME, (int)endpoint);
     if (r < 0) { ipc_close((int)endpoint); return 2; }
 
     void_fb_info_t fb = {0};
     if (sys_fb_info(&fb) < 0) {
-        sr_unregister(CPUREND_SERVICE_NAME, (int)endpoint);
+        sr_unregister(DRIVER_SERVICE_NAME, (int)endpoint);
         ipc_close((int)endpoint);
         return 3;
     }
 
     vline_t line;
     vl_init(&line);
-    vl_str(&line, "[cpurend.dv] CPU renderer registered; framebuffer ");
+    vl_str(&line, "[");
+    vl_str(&line, DRIVER_LABEL);
+    vl_str(&line, "] registered; framebuffer ");
     vl_dec(&line, fb.width); vl_str(&line, "x"); vl_dec(&line, fb.height);
     vl_str(&line, fb.available ? " available\n" : " unavailable\n");
     vl_emit(&line);

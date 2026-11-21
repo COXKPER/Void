@@ -27,7 +27,7 @@
 #define F_REAP      0x8    /* wait4 reaped child with correct status     */
 #define F_INHERIT  0x10    /* .data value copied across fork             */
 #define F_EXECPID  0x20    /* exec preserved the PID                     */
-#define F_BADNAME  0x40    /* unknown execve name → -ENOEXEC (-8)        */
+#define F_BADNAME  0x40    /* unknown execve name → -ENOENT (-2)         */
 #define F_BADPTR   0x80    /* bad execve pointer → -EFAULT (-14)         */
 
 static volatile unsigned long g_val = 0xA0A0A0A0ULL;   /* .data */
@@ -41,18 +41,22 @@ static unsigned long ustrlen(const char *s) {
 
 static void say(const char *s) { sys_write(1, s, ustrlen(s)); }
 
-static void putdec(long v) {
-    char b[24]; int i = 0;
-    if (v == 0) b[i++] = '0';
-    while (v > 0 && i < (int)sizeof(b) - 1) { b[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) sys_write(1, &b[--i], 1);
-}
-
-static void puthex(unsigned long v) {
-    static const char hex[] = "0123456789ABCDEF";
-    char out[20]; int o = 0;
-    do { out[o++] = hex[v & 0xF]; v >>= 4; } while (v);
-    while (o) sys_write(1, &out[--o], 1);
+/* Format one line into a buffer and emit it with a single write: the console
+ * is shared, so a line split across several sys_write calls can be cut by
+ * another process's output. */
+static void say_dec(const char *fmt, long v) {
+    char buf[96]; int i = 0;
+    const char *p = fmt;
+    while (*p && *p != '%') buf[i++] = *p++;
+    if (*p) p++;                       /* skip '%' */
+    char dec[24]; int j = 0;
+    unsigned long mag = (unsigned long)v;
+    if (v < 0) { buf[i++] = '-'; mag = 0UL - mag; }
+    if (mag == 0) dec[j++] = '0';
+    while (mag && j < 23) { dec[j++] = (char)('0' + (mag % 10)); mag /= 10; }
+    while (j > 0) buf[i++] = dec[--j];
+    while (*p) buf[i++] = *p++;
+    sys_write(1, buf, (unsigned long)i);
 }
 
 int main(void) {
@@ -60,16 +64,12 @@ int main(void) {
     parent_pid = p0;
     g_val = 0xA0A0A0A0ULL;
 
-    say("[forktest] parent pid ");
-    putdec(p0);
-    say("\r\n");
+    say_dec("[forktest] parent pid %\r\n", p0);
 
     /* T1: fork(). */
     long c = sys_fork();
     if (c < 0) {
-        say("[forktest] fork() ERROR ");
-        putdec(c);
-        say("\r\n");
+        say_dec("[forktest] fork() ERROR %\r\n", c);
         return (int)(-c);
     }
 
@@ -80,9 +80,7 @@ int main(void) {
             say("[forktest] CHILD PID ERROR (same as parent)\r\n");
             sys_exit(1);
         }
-        say("[forktest] child pid ");
-        putdec(mypid);
-        say(" (distinct)\r\n");
+        say_dec("[forktest] child pid % (distinct)\r\n", mypid);
 
         /* T3/T5: modify inherited state; parent must not see it. */
         g_val = 0xB0B0B0B0ULL;
@@ -95,16 +93,12 @@ int main(void) {
         say("[forktest] child execve('elf_test')\r\n");
         long e = sys_execve("elf_test", 0, 0);
         /* We're still here => exec FAILED (it must not return on success). */
-        say("[forktest] execve FAILED with ");
-        putdec(e);
-        say("\r\n");
+        say_dec("[forktest] execve FAILED with %\r\n", e);
         sys_exit((int)(-e));
     }
 
     /* ── parent ───────────────────────────────────────────────────────── */
-    sys_write(1, "[forktest] forked child pid ", 29);
-    putdec(c);
-    say("\r\n");
+    say_dec("[forktest] forked child pid %\r\n", c);
 
     for (int i = 0; i < 8; i++) sys_sched_yield();
 
@@ -135,16 +129,30 @@ int main(void) {
     checks |= F_PIDDIST;          /* child reported a distinct PID          */
     checks |= inherit_ok ? F_INHERIT : 0;
     checks |= space_ok   ? F_SPACE   : 0;
-    checks |= (badname == -8)  ? F_BADNAME : 0;   /* -ENOEXEC               */
+    checks |= (badname == -2)  ? F_BADNAME : 0;   /* -ENOENT                */
     checks |= (badptr  == -14) ? F_BADPTR  : 0;   /* -EFAULT                */
     if (reap_ok && execpid_ok) checks |= (F_REAP | F_EXECPID);
 
-    say("\r\n[forktest] checks=0x");
-    puthex((unsigned long)checks);
-    say("  (want 0x");
-    puthex((unsigned long)(F_EFORK | F_PIDDIST | F_INHERIT | F_SPACE | F_REAP |
-                           F_EXECPID | F_BADNAME | F_BADPTR));
-    say(")\r\n");
+    {
+        static const char hex[] = "0123456789ABCDEF";
+        unsigned long want = F_EFORK | F_PIDDIST | F_INHERIT | F_SPACE | F_REAP |
+                             F_EXECPID | F_BADNAME | F_BADPTR;
+        char buf[128]; int i = 0;
+        const char *pre = "\r\n[forktest] checks=0x";
+        while (*pre) buf[i++] = *pre++;
+        int o = 0; char tmp[20];
+        unsigned long v = (unsigned long)checks;
+        do { tmp[o++] = hex[v & 0xF]; v >>= 4; } while (v);
+        while (o) buf[i++] = tmp[--o];
+        const char *mid = "  (want 0x";
+        while (*mid) buf[i++] = *mid++;
+        o = 0; v = want;
+        do { tmp[o++] = hex[v & 0xF]; v >>= 4; } while (v);
+        while (o) buf[i++] = tmp[--o];
+        const char *post = ")\r\n";
+        while (*post) buf[i++] = *post++;
+        sys_write(1, buf, (unsigned long)i);
+    }
 
     return (checks == (F_EFORK | F_PIDDIST | F_INHERIT | F_SPACE | F_REAP |
                        F_EXECPID | F_BADNAME | F_BADPTR))

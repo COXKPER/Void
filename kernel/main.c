@@ -31,10 +31,19 @@ extern const uint8_t elf_ld_void_so_start[], elf_ld_void_so_end[];
 
 static pid_t_v spawn_boot_elf(const char *name, pid_t_v parent) {
     char path[64] = "/boot/";
+    /* Bare names get .elf appended; an explicit extension (e.g. rhgdrv.dv)
+     * is used as-is.  Only the last path component counts, so a dot in a
+     * directory part does not suppress the suffix. */
+    const char *base = name;
+    for (const char *p = name; *p; p++) if (*p == '/') base = p + 1;
+    int has_ext = 0;
+    for (const char *p = base; *p; p++) if (*p == '.') { has_ext = 1; break; }
     uint64_t n = 6;
     while (*name && n < sizeof(path) - 1) path[n++] = *name++;
-    if (n >= sizeof(path) - 4) return -VE_NAMETOOLONG;
-    path[n++] = '.'; path[n++] = 'e'; path[n++] = 'l'; path[n++] = 'f';
+    if (!has_ext) {
+        if (n >= sizeof(path) - 4) return -VE_NAMETOOLONG;
+        path[n++] = '.'; path[n++] = 'e'; path[n++] = 'l'; path[n++] = 'f';
+    }
     path[n] = '\0';
     const void *image = NULL;
     uint64_t size = 0;
@@ -43,6 +52,7 @@ static pid_t_v spawn_boot_elf(const char *name, pid_t_v parent) {
 }
 /* ELF self-check (kernel/elf/elf_selftest.c) */
 uint32_t elf_selftest(const void *image, uint64_t size);
+void rtc_selftest(void);
 
 /* ── timer IRQ → scheduler ───────────────────────────────────────────── */
 static isr_frame_t *timer_handler(isr_frame_t *frame) {
@@ -240,6 +250,7 @@ void NO_RETURN kernel_main(void) {
 
     /* Phase 14 TTY line-discipline self-check (synthetic bytes → tty_feed) */
     tty_selftest();
+    rtc_selftest();
 
     idt_register_irq(0, timer_handler);
     lapic_init(100);
@@ -356,9 +367,9 @@ void NO_RETURN kernel_main(void) {
         kprintf("[init] ERROR: dynamic-linker test spawn failed (%d)\n\r", (int)dynamic_pid);
     }
 
-    pid_t_v cpurend_pid = spawn_boot_elf("cpurend", 0);
+    pid_t_v cpurend_pid = spawn_boot_elf("rhgdrv.dv", 0);
     if (cpurend_pid > 0) {
-        kprintf("[init] cpurend.dv service pid %u running.\n\r", (uint64_t)cpurend_pid);
+        kprintf("[init] rhgdrv.dv service pid %u running.\n\r", (uint64_t)cpurend_pid);
         pid_t_v test_pid = spawn_boot_elf("cpurend_test", 0);
         if (test_pid > 0) track_boot_child(test_pid);
         else kprintf("[init] ERROR: cpurend test spawn failed (%d)\n\r", (int)test_pid);

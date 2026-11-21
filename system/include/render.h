@@ -8,6 +8,7 @@
 #include <svc.h>
 
 #define CPUREND_SERVICE_NAME "gpu.cpurend"
+#define RHGDRV_SERVICE_NAME  "gpu.rhgdrv"
 #define CPUREND_TAG_INFO     0x43500001u
 #define CPUREND_TAG_FILL     0x43500002u
 #define CPUREND_REPLY_TAG    0x43508000u
@@ -23,6 +24,9 @@
  * FILL adds x:u32,y:u32,width:u32,height:u32,rgb:u32; reply [version,status]. */
 static inline long cpurend_lookup(void) {
     return sr_lookup(CPUREND_SERVICE_NAME);
+}
+static inline long rhgdrv_lookup(void) {
+    return sr_lookup(RHGDRV_SERVICE_NAME);
 }
 
 #endif

@@ -45,6 +45,14 @@ def type_line(proc, text):
     proc.stdin.flush()
     time.sleep(0.5)
 
+def wait_for_log(path, text, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if text in read_log(path):
+            return True
+        time.sleep(0.1)
+    return text in read_log(path)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default="build/voidos.iso")
@@ -68,9 +76,23 @@ def main():
             if "simshell:" in read_log(log):
                 break
             time.sleep(0.5)
-        for cmd in ("help", "ver", "pwd", "ls", "cat /hello.txt", "cpurend_test", "init"):
+        replies = {
+            "help": "builtins: help echo pwd cd ls cat pid ver exit",
+            "ver": "VoidOS 1.0 ABI 1",
+            "pwd": "/",
+            "ls": "hello.txt",
+            "cat /hello.txt": "Hello, VoidOS!",
+            "cpurend_test": "clipped fill reply: PASS",
+            "init": "[exit 42]",
+        }
+        for cmd, reply in replies.items():
             type_line(proc, cmd)
-        time.sleep(1.0)
+            if not wait_for_log(log, cmd, 10):
+                print("FAIL: command not echoed: %r" % cmd)
+                return 1
+            if not wait_for_log(log, reply, 10):
+                print("FAIL: missing reply: %r" % reply)
+                return 1
         proc.stdin.write("quit\n")
         proc.stdin.flush()
         proc.wait(timeout=30)

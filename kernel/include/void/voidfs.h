@@ -23,6 +23,7 @@ bool voidfs_find_file(const char *path, const void **data, uint64_t *size);
 /* Copy a regular file into kernel-owned storage for ELF validation/loading.
  * The returned buffer is kmalloc-owned and released with kfree(). */
 void *voidfs_read_file_alloc(const char *path, uint64_t *size_out);
+int64_t voidfs_read_exec_file_alloc(const char *path, void **data, uint64_t *size_out);
 /* Resolve a user exec path using the caller's cwd and copy the file into
  * kernel memory. Returns -VE_* or 0 and an owned buffer. */
 int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image,

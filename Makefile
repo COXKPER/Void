@@ -31,7 +31,7 @@ override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/dynamic_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/cpurend_test.elf
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/dynamic_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -50,7 +50,7 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-font test-simshell iso userland system initrd
+.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc iso userland system initrd
 all: $(ISO)
 check-font:
 	python3 tools/gen_font.py
@@ -168,6 +168,11 @@ build/system/cpurend.c.o: system/cpurend.c
 build/system/cpurend.elf: build/system/cpurend.c.o build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
 
+build/system/rhgdrv.dv: system/cpurend.c system/include/render.h system/include/fb.h system/include/ipc.h system/include/svc.h build/system/crt0.asm.o system/user.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -DRHGDRV -c system/cpurend.c -o build/system/rhgdrv.c.o
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o build/system/rhgdrv.c.o -o $@
+
 build/system/cpurend_test.c.o: system/cpurend_test.c
 	@mkdir -p $(dir $@)
 	$(CC) $(UCFLAGS) -c $< -o $@
@@ -254,6 +259,10 @@ run-uefi: $(ISO)
 # to the serial log: catches glyph/cursor bugs the compiler cannot see.
 check-fb: $(ISO)
 	python3 tools/check_fb.py --iso $(ISO)
+
+test-rtc:
+	$(CC) -std=c2x -Wall -Wextra -Ikernel/include tools/test_rtc.c kernel/dev/rtc.c -o build/test_rtc
+	build/test_rtc
 
 test-simshell: $(ISO)
 	python3 tools/test_simshell.py --iso $(ISO)

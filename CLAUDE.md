@@ -21,6 +21,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build Commands
 
+## RTC, Unix Time, and Display Sync
+
+- `kernel/dev/rtc.c` reads a stable CMOS calendar snapshot (interpreted as UTC) and converts valid Gregorian dates to Unix seconds. `SYS_time` (201) returns epoch seconds; a non-null pointer also receives the value. RTC read failure returns `-EIO`.
+- The Limine GOP framebuffer is a linear scanout buffer without vblank or page-flip controls. Current framebuffer rendering may tear; a CPU-only copy or delay cannot guarantee tear-free presentation. Real synchronization requires a display-controller driver with vblank/flip support.
+- Run `make test-rtc` for the host calendar conversion checks. Boot-time Gregorian conversion checks are also emitted by the kernel self-test.
+
+## Graphics Driver
+
+- `rhgdrv.dv` is the Red Hat Graphics Driver userland ELF, built from the CPU framebuffer renderer and launched at boot. It registers `gpu.rhgdrv` and uses the validated framebuffer info/fill syscalls. It is a software renderer, not a Red Hat hardware GPU driver; the Limine GOP path still has no vblank/page-flip support.
+
 ```bash
 make              # Build ISO (build/voidos.iso)
 make run          # Run in QEMU with BIOS boot, serial to stdio
@@ -28,7 +38,11 @@ make run-uefi     # Run in QEMU with UEFI (OVMF) boot
 make clean        # Remove build/ directory
 ```
 
-The Makefile compiles `.c` files with gcc (freestanding C23), `.asm` files with nasm (elf64), links with GNU ld using `kernel/linker.ld`, then packages an ISO via xorriso with Limine bootloader files from `./limine/`.
+- `make run` opens QEMU's graphical display; framebuffer output is the
+  default when Limine supplies a supported GOP framebuffer.
+- `make initrd` — build `build/voidos.initrd` (requires FASM for sample ELF).
+- `make -C tools/compiler check` and `python3 tools/test_initrd.py` — host checks.
+
 
 ## Directory Structure
 
@@ -85,7 +99,7 @@ kernel/
 ├── main.c             # kernel_main(): orchestrates init sequence
 └── linker.ld          # Higher-half linker script (KERNEL_VBASE=0xFFFFFFFF80000000)
 
-userland/
+system/  # freestanding Ring-3 programs/runtime; renamed from userland/
 ├── include/
 │   ├── void.h              # libvoid syscall wrappers (write/read/open/close/lseek/cwd/fork/…)
 │   └── libc/               # Phase 13 runtime: string/mem primitives + malloc
@@ -120,6 +134,10 @@ userland/
 
 scripts/
 └── limine.cfg         # Limine boot config (kernel path, module definitions)
+
+tools/
+├── compiler/          # deliberately tiny Lua-like subset → FASM ELF source
+└── mkinitrd.py        # validated input ELF → newc CPIO initrd
 
 limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 ```
@@ -158,6 +176,7 @@ limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 - ✅ Process abstraction — per-process PML4, kernel upper half shared by reference
 - ✅ PID allocation + process states (EMBRYO/READY/RUNNING/BLOCKED/ZOMBIE)
 - ✅ Ring 3 execution — reordered GDT for SYSRET, TSS.RSP0 per thread, IRETQ entry
+- ✅ Void-native `sys_void_info` syscall at 512 returns kernel version 1.0 and `VOID_ABI_VERSION=1`; Linux-compatible syscall numbers remain unchanged.
 - ✅ Syscall ABI — SYSCALL/SYSRET MSRs, Linux-compatible numbers, IRETQ return path
 - ✅ Syscalls: write(1), sched_yield(24), getpid(39), exit(60), wait4(61)
 - ✅ User pointer validation — PRESENT+USER+WRITE checked per page, EFAULT on failure

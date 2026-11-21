@@ -23,6 +23,7 @@
 #define SYS_brk         12
 #define SYS_sched_yield 24
 #define SYS_getpid      39
+#define SYS_time       201
 #define SYS_execve      59
 #define SYS_exit        60
 #define SYS_wait4       61
@@ -31,6 +32,8 @@
 #define SYS_chdir       80
 #define SYS_readdir     89
 #define SYS_ioctl       16      /* Linux x86_64 ioctl(2) number          */
+#define SYS_void_info   512     /* Void-native: returns version and ABI */
+#define VOID_ABI_VERSION 1
 
 /* ── open(2) flags ──────────────────────────────────────────────────── */
 #define O_RDONLY 0
@@ -105,7 +108,11 @@ static inline long syscall6(long num, long a0, long a1, long a2,
     return ret;
 }
 
-/* ── POSIX-like wrappers ────────────────────────────────────────────── */
+static inline long sys_void_info(void) {
+    return syscall0(SYS_void_info);
+}
+
+
 
 static inline long sys_read(int fd, void *buf, size_t count) {
     return syscall3(SYS_read, fd, (long)buf, count);
@@ -115,12 +122,40 @@ static inline long sys_write(int fd, const void *buf, size_t count) {
     return syscall3(SYS_write, fd, (long)buf, count);
 }
 
+/* ── one-write line builder ──────────────────────────────────────────────
+ * The console is shared, so a result line assembled from several sys_write
+ * calls can be split by another process's output.  Build the whole line and
+ * emit it with a single write. */
+typedef struct { char buf[192]; unsigned long n; } vline_t;
+
+static inline void vl_init(vline_t *l) { l->n = 0; }
+
+static inline void vl_str(vline_t *l, const char *s) {
+    while (*s && l->n < sizeof(l->buf)) l->buf[l->n++] = *s++;
+}
+
+static inline void vl_dec(vline_t *l, long v) {
+    char tmp[24];
+    unsigned long i = 0;
+    unsigned long mag = (unsigned long)v;
+    if (v < 0) { vl_str(l, "-"); mag = 0UL - mag; }
+    if (mag == 0) tmp[i++] = '0';
+    while (mag && i < sizeof(tmp)) { tmp[i++] = (char)('0' + (mag % 10)); mag /= 10; }
+    while (i > 0 && l->n < sizeof(l->buf)) l->buf[l->n++] = tmp[--i];
+}
+
+static inline void vl_emit(vline_t *l) { sys_write(1, l->buf, l->n); }
+
 static inline long sys_sched_yield(void) {
     return syscall0(SYS_sched_yield);
 }
 
 static inline long sys_getpid(void) {
     return syscall0(SYS_getpid);
+}
+
+static inline long sys_time(int64_t *seconds) {
+    return syscall1(SYS_time, (long)seconds);
 }
 
 static inline long sys_fork(void) {

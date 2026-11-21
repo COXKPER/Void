@@ -40,8 +40,12 @@ static long request(long server, long client, uint32_t tag,
 
 int main(void) {
     long client = ipc_endpoint_create();
-    long server = cpurend_lookup();
-    check("service discoverable", client >= 0 && server >= 0);
+    long server = rhgdrv_lookup();
+    for (unsigned attempt = 0; server < 0 && attempt < 1000; ++attempt) {
+        sys_sched_yield();
+        server = rhgdrv_lookup();
+    }
+    check("RHG driver discoverable", client >= 0 && server >= 0);
     if (client < 0 || server < 0) sys_exit(1);
 
     uint8_t reply[64] = {0};

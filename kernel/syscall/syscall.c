@@ -18,6 +18,7 @@
 #include <dev/console.h>
 #include <void/fb.h>
 #include <void/boot.h>
+#include <dev/rtc.h>
 #include <void/voidfs.h>
 #include <ipc/ipc.h>
 #include <svc/svc.h>
@@ -370,6 +371,21 @@ isr_frame_t *syscall_dispatch(isr_frame_t *frame) {
     case SYS_getpid:
         frame->rax = p ? (uint64_t)(int64_t)p->pid : (uint64_t)(int64_t)-VE_PERM;
         return frame;
+
+    case SYS_time: {
+        rtc_datetime_t dt;
+        int64_t now = rtc_read(&dt) == 0 ? rtc_to_unix(&dt) : -1;
+        if (now < 0) { frame->rax = (uint64_t)(int64_t)-VE_IO; return frame; }
+        if (frame->rdi) {
+            if (!p || !user_range_ok(p, frame->rdi, sizeof(int64_t), true) ||
+                !copy_to_user(p, frame->rdi, &now, sizeof(now))) {
+                frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+                return frame;
+            }
+        }
+        frame->rax = (uint64_t)now;
+        return frame;
+    }
 
     case SYS_void_info:
         /* Pack kernel major/minor in low 32 bits and ABI version high. */

@@ -40,6 +40,7 @@ typedef struct process process_t;
 #define SYS_ioctl               16    /* Linux x86_64 ioctl(2) (TTY only) */
 #define SYS_sched_yield          24
 #define SYS_getpid               39
+#define SYS_time                201   /* Unix seconds from the CMOS RTC */
 #define SYS_exit                 60
 #define SYS_wait4                61
 #define SYS_execve               59   /* Linux x86_64 number            */
@@ -61,6 +62,7 @@ typedef struct process process_t;
 /* ── errno values (negated on return, POSIX names) ───────────────────── */
 #define VE_PERM     1    /* EPERM  */
 #define VE_NOENT    2    /* ENOENT */
+#define VE_NOEXEC   8    /* ENOEXEC */
 #define VE_IO       5    /* EIO    */
 #define VE_BADF     9    /* EBADF  */
 #define VE_CHILD   10    /* ECHILD */
