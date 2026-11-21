@@ -20,16 +20,8 @@
 
 static int failures;
 
-static void print_dec(long v) {
-    char buf[16]; int i = 0;
-    if (v == 0) buf[i++] = '0';
-    if (v < 0) { sys_write(1, "-", 1); v = -v; }
-    while (v > 0 && i < 15) { buf[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) sys_write(1, &buf[--i], 1);
-}
-
 /* Print "<pre><count> fail(s)\n" as ONE sys_write.  The old split across
- * three calls let other processes' bytes interleave into the shared COM1
+ * three calls let other processes' bytes interleave into the shared console
  * stream between the writes, tearing the "[IPC test] Done:" line the boot
  * regression greps for. */
 static void say_done(const char *pre) {
@@ -49,16 +41,18 @@ static void say_done(const char *pre) {
  * which is exactly the path being exercised. */
 
 static void check(const char *name, int len, long got, const char *expect, int pass) {
+    (void)len;
     if (!pass) failures++;
-    sys_write(1, "[IPC] ", 6);
-    sys_write(1, name, len);
-    sys_write(1, ": ", 2);
-    sys_write(1, pass ? "PASS" : "FAIL", 4);
-    sys_write(1, " (got ", 6);
-    print_dec(got);
-    sys_write(1, " expect ", 8);
-    sys_write(1, expect, len);
-    sys_write(1, ")\n", 2);
+    vline_t l;
+    vl_init(&l);
+    vl_str(&l, "[IPC] ");
+    vl_str(&l, name);
+    vl_str(&l, pass ? ": PASS (got " : ": FAIL (got ");
+    vl_dec(&l, got);
+    vl_str(&l, " expect ");
+    vl_str(&l, expect);
+    vl_str(&l, ")\n");
+    vl_emit(&l);
 }
 
 int main(void) {
@@ -66,7 +60,7 @@ int main(void) {
 
     /* Test 1: Create endpoint */
     long h = ipc_endpoint_create();
-    check("create endpoint", 15, h, "-1", h >= 0);
+    check("create endpoint", 15, h, ">=0", h >= 0);
 
     /* Test 2: Send message (loopback) */
     const char msg[] = { 'H', 'i' };
@@ -117,7 +111,7 @@ int main(void) {
 
     /* Test 10: Regression - getpid */
     long pid = sys_getpid();
-    check("getpid", 6, pid, "0", pid > 0);
+    check("getpid", 6, pid, ">0", pid > 0);
 
     /* Test 11: Regression - write */
     long w = sys_write(1, "[IPC] write works\n", 18);

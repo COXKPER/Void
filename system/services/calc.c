@@ -18,7 +18,13 @@
 #include <svc.h>
 #include "calc_proto.h"
 
-static void say(const char *s) { sys_write(1, s, 16); }
+static unsigned long ustrlen(const char *s) {
+    unsigned long n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static void say(const char *s) { sys_write(1, s, (long)ustrlen(s)); }
 
 static long handle_request(const uint8_t *req, uint8_t *reply) {
     uint32_t op = *(uint32_t *)(req + CALC_REQ_OP);

@@ -6,6 +6,7 @@
  */
 #include <dev/serial_drv.h>
 #include <dev/serial.h>
+#include <dev/console.h>
 #include <void/device.h>
 #include <void/types.h>
 #include <mm/kheap.h>
@@ -45,7 +46,7 @@ static int serial_read(void *priv, uint64_t buf, uint64_t n) {
 static int serial_write(void *priv, const void *buf, uint64_t n) {
     (void)priv;
     const char *s = (const char *)buf;
-    for (uint64_t i = 0; i < n; i++) serial_putchar(s[i]);
+    for (uint64_t i = 0; i < n; i++) console_putchar(s[i]);
     return (int)n;
 }
 

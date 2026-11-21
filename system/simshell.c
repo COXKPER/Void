@@ -1,0 +1,217 @@
+/* VoidOS — simshell: the first interactive userland shell
+ *
+ * A deliberately small shell: it owns no parser library, no job control and
+ * no pipes.  It reads cooked lines from fd 0 (the kernel TTY line
+ * discipline), handles a handful of builtins in-process, and hands anything
+ * else to fork() + execve() where execve resolves names against the kernel's
+ * embedded image table (simshell, init, elf_test, ipc_test, fork_test,
+ * vfs_test, mm_test, malloc_test, dynamic_test ...).
+ *
+ * Read semantics: fd 0 is NON-BLOCKING (Void has no sleep/wakeup and no
+ * user-mode input interrupt), so the line read polls and yields.  When a real
+ * blocking read lands in tty.c this loop simplifies to one call.
+ */
+#include <void.h>
+
+#define LINE_MAX 128
+
+static char line[LINE_MAX];
+
+/* ── tiny output helpers (no libc linked into this image) ──────────────── */
+static unsigned long slen(const char *s) {
+    unsigned long n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+static void outs(const char *s) { sys_write(1, s, (long)slen(s)); }
+
+static void outdec(long v) {
+    vline_t l;
+    vl_init(&l);
+    vl_dec(&l, v);
+    vl_emit(&l);
+}
+
+static void say_err(const char *cmd, const char *what) {
+    outs("simshell: ");
+    outs(cmd);
+    outs(": ");
+    outs(what);
+    outs("\n");
+}
+
+static int seq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+/* ── cooked-line reader ────────────────────────────────────────────────── */
+static long read_line(void) {
+    long n = 0;
+    for (;;) {
+        char c;
+        long r = sys_read(0, &c, 1);
+        if (r <= 0) { sys_sched_yield(); continue; }
+        if (c == '\r') continue;                 /* the TTY already ate CR */
+        if (c == '\n') {
+            if (n < LINE_MAX - 1) line[n++] = '\n';
+            line[n] = '\0';
+            return n;
+        }
+        if (n < LINE_MAX - 1) line[n++] = c;
+    }
+}
+
+/* Split the cooked line in place: token 1 is the command, token 2 the first
+ * argument.  Returns 0 when the line is blank. */
+static int tokenize(char **cmd, char **arg) {
+    char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '\0' || *p == '\n') return 0;
+
+    *cmd = p;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\n') p++;
+    if (*p) *p++ = '\0';
+    while (*p == ' ' || *p == '\t') p++;
+
+    *arg = p;
+    while (*p && *p != '\n' && *p != '\r') p++;
+    *p = '\0';
+    return 1;
+}
+
+/* ── prompt ────────────────────────────────────────────────────────────── */
+static void prompt(void) {
+    char cwd[128];
+    long n = sys_getcwd(cwd, sizeof(cwd));
+    outs("simshell:");
+    outs(n > 0 ? cwd : "?");
+    outs("$ ");
+}
+
+/* ── builtins ──────────────────────────────────────────────────────────── */
+static void builtin_help(void) {
+    outs("builtins: help echo pwd cd ls cat pid ver exit\n");
+    outs("anything else is exec'd from the embedded images:\n");
+    outs("  init elf_test ipc_test fork_test calc srv_test lifecycle\n");
+    outs("  vfs_test mm_test malloc_test dynamic_test\n");
+}
+
+static void builtin_echo(char *arg) {
+    if (arg) outs(arg);
+    outs("\n");
+}
+
+static void builtin_pwd(void) {
+    char cwd[128];
+    long n = sys_getcwd(cwd, sizeof(cwd));
+    if (n < 0) { say_err("pwd", "cannot read cwd"); return; }
+    outs(cwd);
+    outs("\n");
+}
+
+static void builtin_cd(char *arg) {
+    const char *target = (arg && *arg) ? arg : "/";
+    long r = sys_chdir(target);
+    if (r < 0) say_err("cd", "no such directory");
+}
+
+static void builtin_ls(char *arg) {
+    const char *target = (arg && *arg) ? arg : ".";
+    long fd = sys_open(target, O_RDONLY);
+    if (fd < 0) { say_err("ls", "cannot open"); return; }
+
+    char name[96];
+    long n;
+    while ((n = sys_readdir((int)fd, name)) > 0) {
+        outs(name);
+        outs("\n");
+    }
+    if (n < 0) say_err("ls", "not a directory");
+    sys_close((int)fd);
+}
+
+static void builtin_cat(char *arg) {
+    if (!arg || !*arg) { say_err("cat", "usage: cat <file>"); return; }
+    long fd = sys_open(arg, O_RDONLY);
+    if (fd < 0) { say_err("cat", "cannot open"); return; }
+
+    char buf[256];
+    long n;
+    while ((n = sys_read((int)fd, buf, sizeof(buf))) > 0)
+        sys_write(1, buf, (long)n);
+    if (n < 0) say_err("cat", "read error");
+    sys_close((int)fd);
+}
+
+static void builtin_pid(void) {
+    outdec(sys_getpid());
+    outs("\n");
+}
+
+static void builtin_ver(void) {
+    long info = sys_void_info();
+    outs("VoidOS ");
+    outdec((info >> 16) & 0xFF);
+    outs(".");
+    outdec(info & 0xFFFF);
+    outs(" ABI ");
+    outdec((long)((unsigned long)info >> 32));
+    outs("\n");
+}
+
+/* ── external command: fork, exec the embedded image, reap ─────────────── */
+static void run_external(char *cmd) {
+    long pid = sys_fork();
+    if (pid < 0) { say_err(cmd, "fork failed"); return; }
+
+    if (pid == 0) {
+        long e = sys_execve(cmd, 0, 0);
+        if (e == -8)        say_err(cmd, "not found");
+        else if (e == -14)  say_err(cmd, "bad image pointer");
+        else                say_err(cmd, "exec failed");
+        sys_exit(127);
+    }
+
+    long status = 0;
+    for (;;) {
+        long w = sys_wait4(pid, &status, 0);
+        if (w == pid || w < 0) break;
+        sys_sched_yield();               /* w == 0: still running */
+    }
+    if (status != 0) {
+        outs("[exit ");
+        outdec(status);
+        outs("]\n");
+    }
+}
+
+/* ── one command line ──────────────────────────────────────────────────── */
+static int dispatch(void) {
+    char *cmd = 0, *arg = 0;
+    if (!tokenize(&cmd, &arg)) return 1;
+
+    if (seq(cmd, "exit") || seq(cmd, "quit")) return 0;
+    if (seq(cmd, "help"))      builtin_help();
+    else if (seq(cmd, "echo")) builtin_echo(arg);
+    else if (seq(cmd, "pwd"))  builtin_pwd();
+    else if (seq(cmd, "cd"))   builtin_cd(arg);
+    else if (seq(cmd, "ls"))   builtin_ls(arg);
+    else if (seq(cmd, "cat"))  builtin_cat(arg);
+    else if (seq(cmd, "pid"))  builtin_pid();
+    else if (seq(cmd, "ver"))  builtin_ver();
+    else                       run_external(cmd);
+    return 1;
+}
+
+int main(void) {
+    outs("\n[simshell] VoidOS simple shell.  'help' for commands.\n");
+    for (;;) {
+        prompt();
+        long n = read_line();
+        if (n > 0 && !dispatch()) break;
+    }
+    outs("[simshell] bye\n");
+    return 0;
+}

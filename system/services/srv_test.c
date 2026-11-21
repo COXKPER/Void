@@ -19,27 +19,27 @@
 
 static int failures;
 
-static void say(const char *s) { sys_write(1, s, 16); }
-
-static void print_dec(long v) {
-    char buf[16]; int i = 0;
-    if (v == 0) buf[i++] = '0';
-    if (v < 0) { sys_write(1, "-", 1); v = -v; }
-    while (v > 0 && i < 15) { buf[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) sys_write(1, &buf[--i], 1);
+static unsigned long ustrlen(const char *s) {
+    unsigned long n = 0;
+    while (s[n]) n++;
+    return n;
 }
 
+static void say(const char *s) { sys_write(1, s, (long)ustrlen(s)); }
+
 static void check(const char *name, int len, long got, long want, int pass) {
+    (void)len;
     if (!pass) failures++;
-    sys_write(1, "[srv] ", 6);
-    sys_write(1, name, len);
-    sys_write(1, ": ", 2);
-    sys_write(1, pass ? "PASS" : "FAIL", 4);
-    sys_write(1, " (got ", 6);
-    print_dec(got);
-    sys_write(1, " want ", 6);
-    print_dec(want);
-    sys_write(1, ")\n", 2);
+    vline_t l;
+    vl_init(&l);
+    vl_str(&l, "[srv] ");
+    vl_str(&l, name);
+    vl_str(&l, pass ? ": PASS (got " : ": FAIL (got ");
+    vl_dec(&l, got);
+    vl_str(&l, " want ");
+    vl_dec(&l, want);
+    vl_str(&l, ")\n");
+    vl_emit(&l);
 }
 
 /* Build a request: flat [pid][endpoint][op][a][b]. */
@@ -113,9 +113,14 @@ int main(void) {
     long badname = sr_lookup("");
     check("lookup empty", 12, badname, -22, badname == -22);
 
-    say("\r\n[srvtest] Done: ");
-    print_dec(failures);
-    say(" fail(s)\r\n");
+    {
+        vline_t l;
+        vl_init(&l);
+        vl_str(&l, "\r\n[srvtest] Done: ");
+        vl_dec(&l, failures);
+        vl_str(&l, " fail(s)\r\n");
+        vl_emit(&l);
+    }
 
     return (failures == 0) ? 0 : 1;
 }

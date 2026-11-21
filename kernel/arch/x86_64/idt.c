@@ -119,7 +119,7 @@ isr_frame_t *isr_dispatch(isr_frame_t *frame) {
         return process_exit_current(frame, (vec == 14) ? 11 : 7);
     }
 
-    kprintf("\n\r!!! EXCEPTION: vector %u — %s\n\r", vec, name);
+    kprintf("\n\r!!! EXCEPTION: vector %u - %s\n\r", vec, name);
     kprintf("    Error code: 0x%016x\n\r", frame->error_code);
     kprintf("    RIP:    0x%016x    CS:  0x%x\n\r", frame->rip, frame->cs);
     kprintf("    RSP:    0x%016x    SS:  0x%x\n\r", frame->rsp, frame->ss);

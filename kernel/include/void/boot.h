@@ -15,6 +15,12 @@ typedef struct {
     uint64_t height;
     uint64_t pitch;         /* bytes per scanline                */
     uint16_t bpp;           /* bits per pixel                    */
+    uint8_t red_mask_size;
+    uint8_t red_mask_shift;
+    uint8_t green_mask_size;
+    uint8_t green_mask_shift;
+    uint8_t blue_mask_size;
+    uint8_t blue_mask_shift;
 } boot_fb_t;
 
 /* ── memory map entry (normalised from Limine) ────────────────────────── */
@@ -53,7 +59,7 @@ typedef struct {
     boot_mmap_entry_t *mmap;
     uint64_t           mmap_count;
 
-    /* boot modules (kernel is not included; index 0 = userland.img) */
+    /* boot modules; the first module tagged type=initrd is the initrd archive */
     boot_module_t *modules;
     uint64_t       module_count;
 

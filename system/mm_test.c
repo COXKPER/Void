@@ -36,25 +36,18 @@ static unsigned long ustrlen(const char *s) {
 
 static void say(const char *s) { sys_write(1, s, ustrlen(s)); }
 
-static void putdec(long v) {
-    char buf[16]; int i = 0;
-    if (v == 0) buf[i++] = '0';
-    if (v < 0) { sys_write(1, "-", 1); v = -v; }
-    while (v > 0 && i < 15) { buf[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) sys_write(1, &buf[--i], 1);
-}
-
 static void check(const char *name, long got, const char *expect, int pass) {
     if (!pass) failures++;
-    say("[MM] ");
-    say(name);
-    say(": ");
-    say(pass ? "PASS" : "FAIL");
-    say(" (got ");
-    putdec(got);
-    say(" expect ");
-    say(expect);
-    say(")\n");
+    vline_t l;
+    vl_init(&l);
+    vl_str(&l, "[MM] ");
+    vl_str(&l, name);
+    vl_str(&l, pass ? ": PASS (got " : ": FAIL (got ");
+    vl_dec(&l, got);
+    vl_str(&l, " expect ");
+    vl_str(&l, expect);
+    vl_str(&l, ")\n");
+    vl_emit(&l);
 }
 
 /* Fill `len` bytes at p with 0xAA and verify; 1 on success.  Proves a region
@@ -187,8 +180,13 @@ int main(void) {
           ((volatile unsigned char *)b0)[0] == 0x00 &&
           ((volatile unsigned char *)b0)[4095] == 0x00);
 
-    say("[MM test] Done: ");
-    putdec(failures);
-    say(" fail(s)\n");
+    {
+        vline_t l;
+        vl_init(&l);
+        vl_str(&l, "[MM test] Done: ");
+        vl_dec(&l, failures);
+        vl_str(&l, " fail(s)\n");
+        vl_emit(&l);
+    }
     return (failures == 0) ? 0 : 1;
 }

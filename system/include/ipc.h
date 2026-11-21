@@ -17,10 +17,10 @@
 
 /* Syscall wrappers */
 
+/* Create an endpoint and discover its kernel endpoint id for ipc_connect. */
 static inline long ipc_endpoint_create(void) {
     long ret;
-    __asm__ volatile ("syscall"
-                     : "=a"(ret)
+    __asm__ volatile ("syscall" : "=a"(ret)
                      : "a"(IPC_SYS_ENDPOINT_CREATE)
                      : "rcx", "r11", "memory");
     return ret;

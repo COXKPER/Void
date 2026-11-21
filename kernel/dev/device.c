@@ -13,6 +13,7 @@
 #include <syscall/syscall.h>   /* VE_* errno values */
 #include <mm/kheap.h>
 #include <dev/serial.h>
+#include <dev/console.h>
 
 static void_device_registry_t g_dev_reg;   /* zero-initialised (BSS) */
 
@@ -220,9 +221,8 @@ static const char  t_char_name[] = "devc";
 static const char  t_blk_name[]  = "devb";
 static void_device_t t_char, t_blk;
 
-/* Minimal serial print helpers for the test output (kprintf goes through
- * the console which serial is wiring into — keep the test independent). */
-static void t_puts(const char *s) { while (*s) serial_putchar(*s++); }
+/* Selftest text is routed through the active kernel console backend. */
+static void t_puts(const char *s) { while (*s) console_putchar(*s++); }
 static void t_result(const char *label, bool pass) {
     t_puts("[DEV] "); t_puts(label); t_puts(": ");
     t_puts(pass ? "PASS" : "FAIL"); t_puts("\n\r");

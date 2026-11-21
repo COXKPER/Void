@@ -33,6 +33,7 @@
 #include <mm/vmm.h>
 #include <mm/pmm.h>
 #include <dev/serial.h>
+#include <dev/console.h>
 
 /* ── ACPI structs (layout as in Lux's acpi.h / the ACPI spec) ─────────── */
 typedef struct {
@@ -229,7 +230,7 @@ int acpi_init(void) {
     }
 
     if (!g_rsdp_phys) {
-        kprintf("[ACPI] no RSDP — not ACPI-compliant, ACPI disabled\n\r");
+        kprintf("[ACPI] no RSDP - not ACPI-compliant, ACPI disabled\n\r");
         return -1;
     }
 
@@ -303,7 +304,7 @@ int acpi_init(void) {
  *  kernel self-check — [ACPI] PASS/FAIL lines, no interrupts
  *  ════════════════════════════════════════════════════════════════════════ */
 
-static void acpi_puts(const char *s) { while (*s) serial_putchar(*s++); }
+static void acpi_puts(const char *s) { while (*s) console_putchar(*s++); }
 static void acpi_result(const char *label, bool pass) {
     acpi_puts("[ACPI] "); acpi_puts(label); acpi_puts(": ");
     acpi_puts(pass ? "PASS" : "FAIL"); acpi_puts("\n\r");

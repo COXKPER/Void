@@ -158,7 +158,7 @@ void vmm_init(void) {
     uint64_t test_phys = vmm_virt_to_phys((uint64_t *)kernel_cr3, test_virt);
 
     kprintf("[VMM] Kernel CR3: 0x%016x\n\r", kernel_cr3);
-    kprintf("[VMM] HHDM verify: virt 0x%016x → phys 0x%016x\n\r",
+    kprintf("[VMM] HHDM verify: virt 0x%016x -> phys 0x%016x\n\r",
             test_virt, test_phys);
 
     if (test_phys == 0) {
@@ -168,6 +168,6 @@ void vmm_init(void) {
     /* Verify HHDM offset mapping works */
     uint64_t hhdm_test = g_boot.hhdm_offset;
     uint64_t hhdm_phys = vmm_virt_to_phys((uint64_t *)kernel_cr3, hhdm_test);
-    kprintf("[VMM] HHDM base: virt 0x%016x → phys 0x%016x\n\r",
+    kprintf("[VMM] HHDM base: virt 0x%016x -> phys 0x%016x\n\r",
             hhdm_test, hhdm_phys);
 }

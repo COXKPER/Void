@@ -1,20 +1,12 @@
 /* VoidOS — kernel terminal (TTY)
  *
- * The line discipline + console splice that fd 0/1/2 route through, living
- * between the syscall layer and the serial device.  The path for a console
- * byte is:
+ * The line discipline routes fd 0/1/2 through a shared terminal.
+ * Reads still poll COM1; writes and echo use the framebuffer console:
  *
  *     read:   user → sys_read(fd 0) → tty_read → serial_getchar()
- *     write:  user → sys_write(fd 1/2) → tty_write → serial_putchar()
+ *     write:  user → sys_write(fd 1/2) → tty_write → framebuffer console
  *
- * Echo and cooked-line input are *Void-native*: Lux's tty.c is an output-only
- * framebuffer glyph terminal (font render, scroll, cursor, ANSI colors) with
- * no input, no line discipline and no echo — that machinery lives in Lux's
- * userland servers, outside the kernel we port.  What we take from Lux is
- * only the *shape* of an output console (a putc-with-smarts on line edges),
- * and even that is reimplemented so the output backend stays whatever
- * `kprintf` uses (serial today, framebuffer under `kout=vga`).  See
- * CLAUDE.md Phase 14 (TTY) for the full port classification.
+ * Echo and cooked-line input are *Void-native*.
  *
  * Semantics deliberately NOT invented (no POSIX fakery):
  *   • read(fd 0) stays NON-BLOCKING.  Void has no wait queues / sleep-wakeup
@@ -33,8 +25,10 @@
 #include <void/types.h>
 #include <void/device.h>
 #include <dev/serial.h>
+#include <dev/console.h>
 #include <dev/serial_drv.h>
 #include <dev/tty.h>
+#include <dev/kbd.h>
 #include <syscall/syscall.h>   /* VE_* errno values */
 
 /* ── line-discipline state ──────────────────────────────────────────────── */
@@ -45,17 +39,8 @@ static char     tty_line[TTY_LINE_MAX];  /* cooked input staged for read  */
 static uint64_t tty_line_len = 0;        /* bytes staged (incl. trailing \n) */
 static uint8_t  tty_echo     = TTY_ECHO_DEFAULT;
 
-/* Output backend: the same kernel console instance the FD_SERIAL path used.
- * The TTY does not own the serial device — it splices on top of it — so
- * `kprintf`, console VGA routing and the Phase 11 device layer stay
- * byte-identical, and echo + user writes + kernel prints all share one UART. */
-static void *tty_out(void) { return serial_drv_instance(); }
-
-static void tty_outc(char c) {
-    void *inst = tty_out();
-    if (inst) dev_write(inst, &c, 1);
-}
-
+/* Output goes through the kernel console, so echo, user writes and kernel
+ * logs share one terminal and one cursor (see <dev/console.h>). */
 /* ── init ────────────────────────────────────────────────────────────────── */
 void tty_init(void) {
     tty_line_len = 0;
@@ -85,17 +70,15 @@ static void tty_echo_byte(char c) {
     if (!tty_echo) return;
     if (c == '\b' || c == 0x7f) {
         /* erase: backspace + space + backspace removes the glyph */
-        tty_outc('\b');
-        tty_outc(' ');
-        tty_outc('\b');
+        static const char erase[] = {'\b', ' ', '\b'};
+        console_write(erase, sizeof(erase));
         return;
     }
     if (c == '\n' || c == '\r') {
-        tty_outc('\r');
-        tty_outc('\n');
+        console_write("\r\n", 2);
         return;
     }
-    tty_outc(c);
+    console_write(&c, 1);
 }
 
 /* ── feed one byte from the UART into the discipline ─────────────────────
@@ -151,10 +134,12 @@ static void tty_feed(int raw) {
  * staged — the poll semantics the old FD_SERIAL read had), or -errno.  The
  * caller copies into user space; `buf` is a kernel staging buffer. */
 int tty_read(uint64_t buf, uint64_t n) {
-    /* Pump currently-available UART bytes into the discipline.  No
-     * blocking: when the UART has nothing, we return what we staged. */
+    /* Pump currently-available input into the discipline.  Two sources: the
+     * PS/2 keyboard (framebuffer console) and COM1 (serial console).  No
+     * blocking: when neither has anything, we return what we staged. */
     for (int spins = 0; spins < 128; spins++) {
-        int raw = serial_getchar();
+        int raw = kbd_getchar();
+        if (raw < 0) raw = serial_getchar();
         if (raw < 0) break;
         tty_feed(raw);
     }
@@ -176,13 +161,14 @@ int tty_read(uint64_t buf, uint64_t n) {
 
 /* ── write: straight byte stream to the console ──────────────────────────
  * No newline cooking, no output backspace — the kernel already prints what
- * it means.  Streams through the device layer so TTY output and echo share
- * one backend.  Chunked user copies happen in sys_write. */
+ * it means.  Writes go straight to the console backend (not through the
+ * serial device) so TTY output, echo and kernel logs share one terminal and
+ * one cursor.  Chunked user copies happen in sys_write. */
 int tty_write(const char *buf, uint64_t n) {
-    void *inst = tty_out();
-    if (!inst) return -VE_IO;              /* console not up (boot-order bug) */
-    int w = dev_write(inst, buf, n);
-    return w < 0 ? w : (int)n;
+    if (console_get_backend() != KOUT_VGA && !serial_drv_instance())
+        return -VE_IO;                     /* console not up (boot-order bug) */
+    console_write(buf, n);
+    return (int)n;
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -194,7 +180,7 @@ int tty_write(const char *buf, uint64_t n) {
  * proven by the userland tty_test (write-through + non-blocking read + the
  * ioctl surface). */
 
-static void tty_puts(const char *s) { while (*s) serial_putchar(*s++); }
+static void tty_puts(const char *s) { while (*s) console_putchar(*s++); }
 static void tty_result(const char *label, bool pass) {
     tty_puts("[TTY] "); tty_puts(label); tty_puts(": ");
     tty_puts(pass ? "PASS" : "FAIL"); tty_puts("\n\r");
@@ -206,11 +192,13 @@ void tty_selftest(void) {
         tty_result(lbl, p); } while (0)
     (void)fails;   /* result lines are the observable regression output */
 
-    /* reset the discipline so the check starts from a clean line */
-    tty_init();
+    /* reset the discipline so the check starts from a clean line.  Echo is
+     * muted for the synthetic feed (tty_init re-enables it) so the selftest
+     * cannot scribble over kernel log lines. */
+    #define RESET() do { tty_init(); tty_ioctl(VOID_TTY_ECHO_OFF, NULL); } while (0)
+    RESET();
 
-    /* type "ab" then backspace → staged line is "a" (echo covered by the
-     * real output path; here we prove staging + deletion). */
+    /* type "ab" then backspace -> staged line is "a". */
     tty_feed('a'); tty_feed('b');
     CHK("feed stages chars", tty_line_len == 2 && tty_line[0] == 'a' && tty_line[1] == 'b');
 
@@ -229,7 +217,7 @@ void tty_selftest(void) {
         CHK("read leaves empty discipline", tty_line_len == 0);
     }
 
-    /* EOF flushes staged data: type "xy", send EOF → read returns 0 */
+    /* type "xy", send EOF -> read returns 0 */
     tty_feed('x'); tty_feed('y');
     tty_feed(0x04);
     {
@@ -241,6 +229,7 @@ void tty_selftest(void) {
     /* line overflow: stage TTY_LINE_MAX-1 bytes; a byte past that is dropped */
     {
         tty_init();
+        tty_ioctl(VOID_TTY_ECHO_OFF, NULL);
         for (int i = 0; i < TTY_LINE_MAX + 5; i++) tty_feed('z');
         CHK("buffer never overflows", tty_line_len <= TTY_LINE_MAX - 1);
         char buf[512] = {0};
@@ -249,9 +238,9 @@ void tty_selftest(void) {
         tty_init();
     }
 
-    /* echo toggle: after OFF, a fed byte must NOT echo (we can't observe
-     * the UART here without intercepting tty_outc, so assert the flag flip
-     * makes the discipline stable and the ioctl surface round-trips). */
+    /* echo toggle: after OFF, a fed byte must NOT echo.  The console has no
+     * back-channel to observe, so the check asserts the flag flips and the
+     * ioctl surface round-trips; real echo is exercised by the userland test. */
     CHK("echo off", tty_ioctl(VOID_TTY_ECHO_OFF, NULL) == 0);
     CHK("echo on",  tty_ioctl(VOID_TTY_ECHO_ON,  NULL) == 0);
     CHK("unknown ioctl -EINVAL", tty_ioctl(0xdead, NULL) == -VE_INVAL);

@@ -9,6 +9,11 @@
 int main(void) {
     /* Get our PID. */
     long pid = sys_getpid();
+    long info = sys_void_info();
+
+    const char abi_msg[] = "[init] Void custom syscall active\r\n";
+    if ((uint32_t)(info >> 32) == VOID_ABI_VERSION)
+        sys_write(1, abi_msg, sizeof(abi_msg) - 1);
 
     /* Write a banner. */
     const char msg[] = "[init] Hello from Ring 3!\r\n";

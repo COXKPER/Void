@@ -21,7 +21,8 @@
 #include <ipc/ipc.h>
 #include <ipc/ipc_internal.h>   /* handle table layout, for fork's deep copy */
 #include <svc/svc_internal.h>   /* service registry owner cleanup on exit   */
-#include <void/voidfs.h>        /* VFS fd-table teardown on exit/destroy    */
+#include <void/voidfs.h>        /* VFS executable loading + fd teardown */
+#include <mm/kheap.h>
 
 static process_t proc_table[MAX_PROCESSES];
 static pid_t_v   next_pid;
@@ -542,35 +543,24 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
         return frame;
     }
 
-    /* ── fetch the path: it is short, so a bounded kernel buffer is enough.
-     * The name is validated character-wise (a user could hand us 256 'A's).
-     * We deliberately DON'T trust the user string further than a fixed
-     * prefix: the embedded table only imagines short names. */
-    char name[32];
-    {
-        /* copy_from_user validates the whole range against the caller's PTEs
-         * and refuses non-present / non-user / non-writable pages, and won't
-         * cross the lower-half limit.  NULL or a bad pointer → EFAULT. */
-        if (!copy_from_user(p, name, upath, sizeof(name) - 1)) {
-            if (frame) frame->rax = (uint64_t)(int64_t)-VE_FAULT;
-            return frame;
-        }
-        name[sizeof(name) - 1] = '\0';
-    }
-
-    /* ── resolve the name to an embedded image ───────────────────────── */
-    elf_blob_t blob;
-    elf_status_t es = elf_find_embedded(name, &blob);
-    if (es != ELF_OK) {
-        if (frame) frame->rax = (uint64_t)(int64_t)es;
+    /* Resolve execve through the mounted filesystem. Relative paths honor
+     * cwd; bare names map naturally to / when the caller is at root. */
+    void *image = NULL;
+    uint64_t image_size = 0;
+    int64_t lookup = voidfs_exec_file(p, upath, &image, &image_size);
+    if (lookup < 0) {
+        if (frame) frame->rax = (uint64_t)lookup;
         return frame;
     }
+    const uint8_t *image_bytes = image;
+    uint64_t image_bytes_size = image_size;
 
-    /* Validate before touching anything: a malformed blob is rejected with
-     * the process intact. */
+    /* Validate before touching anything: a malformed file leaves the old
+     * image intact. */
     elf_loader_t ctx;
-    es = elf_validate(blob.base, blob.size, &ctx);
+    elf_status_t es = elf_validate(image_bytes, image_bytes_size, &ctx);
     if (es != ELF_OK) {
+        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)es;
         return frame;
     }
@@ -581,6 +571,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
      * umap[] bookkeeping the loader writes through process_map_user(). */
     uint64_t new_cr3 = address_space_create();
     if (!new_cr3) {
+        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM;
         return frame;
     }
@@ -593,6 +584,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     es = elf_load_into_process(&ctx, &scratch, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy_user_space(&scratch);   /* no upper half to preserve */
+        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)es;
         return frame;
     }
@@ -605,6 +597,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
         es = elf_load_interp(&ctx, &scratch, &entry_override);
         if (es != ELF_OK) {
             process_destroy_user_space(&scratch);
+            kfree(image);
             if (frame) frame->rax = (uint64_t)(int64_t)es;
             return frame;
         }
@@ -612,6 +605,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
 
     /* New image gets a fresh heap break just past its highest byte. */
     brk_init(&scratch, elf_load_end(&ctx));
+    kfree(image);
 
     /* ── atomically swap the address space ───────────────────────────── */
     /* Tear down the old user half; the new one slides in underneath the
@@ -647,8 +641,8 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     frame->rsp = rsp;
     frame->rax = 0;             /* sys_execve returns 0 on success */
 
-    kprintf("[PROC] pid %u exec: %s -> entry 0x%x, rsp 0x%x\n\r",
-            (uint64_t)p->pid, name, (uint64_t)entry_override, (uint64_t)rsp);
+    kprintf("[PROC] pid %u exec: VFS image -> entry 0x%x, rsp 0x%x\n\r",
+            (uint64_t)p->pid, (uint64_t)entry_override, (uint64_t)rsp);
 
     return frame;
 }

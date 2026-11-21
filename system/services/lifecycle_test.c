@@ -30,17 +30,10 @@ static void say(const char *s) {
     while (s[n]) n++;                 /* length, not a hardcoded 16        */
     sys_write(1, s, (long)n);
 }
-static void print_dec(long v) {
-    char buf[16]; int i = 0;
-    if (v == 0) buf[i++] = '0';
-    if (v < 0) { sys_write(1, "-", 1); v = -v; }
-    while (v > 0 && i < 15) { buf[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) sys_write(1, &buf[--i], 1);
-}
 /* Print `pre`, the failure count, and `fail(s)` as ONE sys_write: splitting
- * it across say()/print_dec() lets concurrent processes' bytes interleave
- * into the shared COM1 stream between the writes and tear the marker line
- * the boot regression greps for. */
+ * a marker across several writes lets concurrent processes' bytes interleave
+ * into the shared console stream and tear the line the boot regression greps
+ * for. */
 static void say_done_marker(const char *pre) {
     char buf[64]; size_t i = 0;
     while (*pre && i < 62) buf[i++] = *pre++;
@@ -95,7 +88,6 @@ static void drive(void) {
     if (!up_ok) failures++;
     say("[lifetest] lookup while up: ");
     say(up_ok ? "PASS\n" : "FAIL\n");
-
     /* B: ask the service for its pid (round-trip). */
     long mine_ep = ipc_endpoint_create();
     uint8_t req[12];
@@ -117,9 +109,14 @@ static void drive(void) {
     }
     int roundtrip_ok = (svc_pid > 0);
     if (!roundtrip_ok) failures++;
-    say("[lifetest] roundtrip got pid: ");
-    if (roundtrip_ok) { print_dec(svc_pid); say("\n"); }
-    else say("FAIL\n");
+    {
+        vline_t l;
+        vl_init(&l);
+        vl_str(&l, "[lifetest] roundtrip got pid: ");
+        if (roundtrip_ok) { vl_dec(&l, svc_pid); vl_str(&l, "\n"); }
+        else vl_str(&l, "FAIL\n");
+        vl_emit(&l);
+    }
 
     /* C: kill the service. */
     memset(req, 0, sizeof(req));

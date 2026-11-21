@@ -44,27 +44,16 @@ static void say_done(const char *pre) {
 
 /* Emit "[TTY] <name>: PASS/FAIL (got <n>)" as ONE sys_write. */
 static void check(const char *name, long got, int pass) {
-    char buf[128]; size_t n = 0;
     if (!pass) failures++;
 
-    const char *s;
-    s = "[TTY] ";     while (*s && n < 127) buf[n++] = *s++;
-    s = name;         while (*s && n < 127) buf[n++] = *s++;
-    if (n < 126) buf[n++] = ':';
-    if (n < 125) buf[n++] = ' ';
-    s = pass ? "PASS" : "FAIL";
-    while (*s && n < 127) buf[n++] = *s++;
-    s = " (got ";     while (*s && n < 127) buf[n++] = *s++;
-
-    /* decimal formatting */
-    char dec[16]; int i = 0; long v = got;
-    if (v == 0) dec[i++] = '0';
-    if (v < 0)  { if (n < 126) buf[n++] = '-'; v = -v; }
-    while (v > 0 && i < 15) { dec[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0 && n < 126) buf[n++] = dec[--i];
-
-    s = ")\n";        while (*s && n < 127) buf[n++] = *s++;
-    sys_write(1, buf, (long)n);
+    vline_t l;
+    vl_init(&l);
+    vl_str(&l, "[TTY] ");
+    vl_str(&l, name);
+    vl_str(&l, pass ? ": PASS (got " : ": FAIL (got ");
+    vl_dec(&l, got);
+    vl_str(&l, ")\n");
+    vl_emit(&l);
 }
 
 int main(void) {

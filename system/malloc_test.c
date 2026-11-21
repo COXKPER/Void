@@ -33,25 +33,18 @@ static unsigned long ustrlen(const char *s) {
 
 static void say(const char *s) { sys_write(1, s, ustrlen(s)); }
 
-static void putdec(long v) {
-    char buf[16]; int i = 0;
-    if (v == 0) buf[i++] = '0';
-    if (v < 0) { say("-"); v = -v; }
-    while (v > 0 && i < 15) { buf[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) say(&buf[--i]);
-}
-
 static void check(const char *name, long got, const char *expect, int pass) {
     if (!pass) failures++;
-    say("[MALLOC] ");
-    say(name);
-    say(": ");
-    say(pass ? "PASS" : "FAIL");
-    say(" (got ");
-    putdec(got);
-    say(" expect ");
-    say(expect);
-    say(")\n");
+    vline_t l;
+    vl_init(&l);
+    vl_str(&l, "[MALLOC] ");
+    vl_str(&l, name);
+    vl_str(&l, pass ? ": PASS (got " : ": FAIL (got ");
+    vl_dec(&l, got);
+    vl_str(&l, " expect ");
+    vl_str(&l, expect);
+    vl_str(&l, ")\n");
+    vl_emit(&l);
 }
 
 /* Fill len bytes at p with a pattern derived from start and verify it back.
@@ -176,9 +169,9 @@ int main(void) {
         char buf[64];
         int i = 0;
         const char *pre = "[MALLOC test] Done: ";
-        size_t plen = ustrlen(pre), dlen = 0;
+        size_t plen = ustrlen(pre);
         for (size_t k = 0; k < plen && i < 63; k++) buf[i++] = pre[k];
-        if (failures == 0) { buf[i++] = '0'; dlen = 1;
+        if (failures == 0) { buf[i++] = '0';
         } else {
             char dec[16]; int j = 0; long v = failures;
             while (v > 0 && j < 14) { dec[j++] = '0' + (char)(v % 10); v /= 10; }

@@ -5,6 +5,7 @@
  */
 #include <void/types.h>
 #include <void/boot.h>
+#include <dev/console.h>
 #include <dev/serial.h>
 #include <boot/limine.h>
 
@@ -60,7 +61,14 @@ void boot_init(void) {
         kfb.height = lfb->height;
         kfb.pitch  = lfb->pitch;
         kfb.bpp    = lfb->bpp;
+        kfb.red_mask_size = lfb->red_mask_size;
+        kfb.red_mask_shift = lfb->red_mask_shift;
+        kfb.green_mask_size = lfb->green_mask_size;
+        kfb.green_mask_shift = lfb->green_mask_shift;
+        kfb.blue_mask_size = lfb->blue_mask_size;
+        kfb.blue_mask_shift = lfb->blue_mask_shift;
         g_boot.fb  = &kfb;
+        console_init();
     } else {
         g_boot.fb = (void *)0;
     }

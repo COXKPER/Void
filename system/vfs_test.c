@@ -24,14 +24,6 @@
 
 static int failures;
 
-static void print_dec(long v) {
-    char buf[16]; int i = 0;
-    if (v == 0) buf[i++] = '0';
-    if (v < 0) { sys_write(1, "-", 1); v = -v; }
-    while (v > 0 && i < 15) { buf[i++] = '0' + (char)(v % 10); v /= 10; }
-    while (i > 0) sys_write(1, &buf[--i], 1);
-}
-
 static void say(const char *s, int n) { sys_write(1, s, n); }
 
 /* Print "<pre><count> fail(s)\n" as ONE sys_write: split writes let other
@@ -52,23 +44,25 @@ static void say_done(const char *pre) {
 /* check("open exists", 11, fd, -1, fd >= 3)  →  PASS (got 3 expect >=3) */
 static void check(const char *name, int len, long got, const char *expect,
                   int pass) {
+    (void)len;
     if (!pass) failures++;
-    say("[VFS] ", 6);
-    say(name, len);
-    say(": ", 2);
-    say(pass ? "PASS" : "FAIL", 4);
-    say(" (got ", 6);
-    print_dec(got);
-    say(" expect ", 8);
-    say(expect, len + 2);
-    say(")\n", 2);
+    vline_t l;
+    vl_init(&l);
+    vl_str(&l, "[VFS] ");
+    vl_str(&l, name);
+    vl_str(&l, pass ? ": PASS (got " : ": FAIL (got ");
+    vl_dec(&l, got);
+    vl_str(&l, " expect ");
+    vl_str(&l, expect);
+    vl_str(&l, ")\n");
+    vl_emit(&l);
 }
 
 int main(void) {
     say("[VFS test] Starting...\n", 22);
 
     long fd = sys_open("/hello.txt", O_RDONLY);
-    check("open hello", 11, fd, "-1", fd >= 3);
+    check("open hello", 11, fd, ">=3", fd >= 3);
     if (fd < 3) { sys_exit(1); }
 
     char buf[64];
@@ -109,7 +103,7 @@ int main(void) {
 
     /* directory opens read-only → a dir fd sits at ≥ 3 and readdir works */
     long dfd = sys_open("/etc", O_RDONLY);
-    check("open dir", 8, dfd, "-1", dfd >= 3);
+    check("open dir", 8, dfd, ">=3", dfd >= 3);
     if (dfd >= 3) {
         char entry[64];
         long r1 = sys_readdir(dfd, entry);
@@ -151,7 +145,7 @@ int main(void) {
 
     /* relative resolution against cwd: open "version.txt" from /etc */
     long vfd = sys_open("version.txt", O_RDONLY);
-    check("open rel", 8, vfd, "-1", vfd >= 3);
+    check("open rel", 8, vfd, ">=3", vfd >= 3);
     if (vfd >= 3) {
         long vn = sys_read(vfd, buf, sizeof(buf));
         check("read version", 12, vn, "9", vn == 9 &&
@@ -162,7 +156,7 @@ int main(void) {
 
     /* ".." resolution: from /etc, ".." = /, then down into etc again */
     vfd = sys_open("../etc/../etc/version.txt", O_RDONLY);
-    check("dotdot path", 11, vfd, "-1", vfd >= 3);
+    check("dotdot path", 11, vfd, ">=3", vfd >= 3);
     if (vfd >= 3) sys_close(vfd);
 
     /* trailing slash on a file → -ENOTDIR (-20) */
