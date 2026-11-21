@@ -68,6 +68,9 @@ typedef struct {
      * (Limine fills this from the RSDP tag — no physical EBDA scan). */
     uint64_t acpi_rsdp;
 
+    /* Kernel command line provided by Limine (empty when unavailable). */
+    const char *cmdline;
+
     /* total usable physical memory (bytes, rounded to page boundary) */
     uint64_t total_usable_memory;
 } boot_info_t;

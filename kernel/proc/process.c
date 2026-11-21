@@ -560,7 +560,6 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     elf_loader_t ctx;
     elf_status_t es = elf_validate(image_bytes, image_bytes_size, &ctx);
     if (es != ELF_OK) {
-        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)es;
         return frame;
     }
@@ -571,7 +570,6 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
      * umap[] bookkeeping the loader writes through process_map_user(). */
     uint64_t new_cr3 = address_space_create();
     if (!new_cr3) {
-        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM;
         return frame;
     }
@@ -584,7 +582,6 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     es = elf_load_into_process(&ctx, &scratch, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy_user_space(&scratch);   /* no upper half to preserve */
-        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)es;
         return frame;
     }
@@ -597,7 +594,6 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
         es = elf_load_interp(&ctx, &scratch, &entry_override);
         if (es != ELF_OK) {
             process_destroy_user_space(&scratch);
-            kfree(image);
             if (frame) frame->rax = (uint64_t)(int64_t)es;
             return frame;
         }
@@ -605,8 +601,6 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
 
     /* New image gets a fresh heap break just past its highest byte. */
     brk_init(&scratch, elf_load_end(&ctx));
-    kfree(image);
-
     /* ── atomically swap the address space ───────────────────────────── */
     /* Tear down the old user half; the new one slides in underneath the
      * running thread.  The kernel upper half is shared by reference, so only
@@ -641,8 +635,23 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     frame->rsp = rsp;
     frame->rax = 0;             /* sys_execve returns 0 on success */
 
-    kprintf("[PROC] pid %u exec: VFS image -> entry 0x%x, rsp 0x%x\n\r",
-            (uint64_t)p->pid, (uint64_t)entry_override, (uint64_t)rsp);
+    bool debug_exec = false;
+    const char *cmdline = g_boot.cmdline;
+    if (cmdline) {
+        for (const char *s = cmdline; *s;) {
+            while (*s == ' ' || *s == '\t') s++;
+            const char *token = s;
+            while (*s && *s != ' ' && *s != '\t') s++;
+            if ((s - token) == 5 && token[0] == 'd' && token[1] == 'b' &&
+                token[2] == 'g' && token[3] == '=' && token[4] == '1') {
+                debug_exec = true;
+                break;
+            }
+        }
+    }
+    if (debug_exec)
+        kprintf("[PROC] pid %u exec: VFS image -> entry 0x%x, rsp 0x%x\n\r",
+                (uint64_t)p->pid, (uint64_t)entry_override, (uint64_t)rsp);
 
     return frame;
 }

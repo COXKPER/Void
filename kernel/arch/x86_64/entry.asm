@@ -92,6 +92,15 @@ limine_rsdp_request:
     dq 0                                           ; revision = 0
     dq 0                                           ; response
 
+; Executable file response includes the kernel command line.
+align 8
+global limine_executable_cmdline_request
+limine_executable_cmdline_request:
+    dq 0xc7b1dd30df4c8b88, 0x0a82e883a194f07b
+    dq 0x4b161536e598651e, 0xb390ad4a2f1f303a
+    dq 0
+    dq 0
+
 section .limine_requests_end
     dq 0xadc0e0531bb10d03, 0x9572709f31764c62
 

@@ -8,6 +8,7 @@
 #include <dev/console.h>
 #include <dev/gop.h>
 #include <dev/serial.h>
+#define LIMINE_API_REVISION 3
 #include <boot/limine.h>
 
 /* ── Limine request declarations (defined in entry.asm) ───────────────── */
@@ -16,6 +17,7 @@ extern struct limine_framebuffer_request  limine_framebuffer_request;
 extern struct limine_memmap_request       limine_memmap_request;
 extern struct limine_module_request       limine_module_request;
 extern struct limine_rsdp_request         limine_rsdp_request;
+extern struct limine_executable_cmdline_request limine_executable_cmdline_request;
 
 /* ── global boot context ──────────────────────────────────────────────── */
 boot_info_t g_boot = {0};
@@ -29,9 +31,10 @@ static boot_mem_type_t convert_memmap_type(uint64_t limine_type) {
     case LIMINE_MEMMAP_ACPI_NVS:               return BOOT_MEM_ACPI_NVS;
     case LIMINE_MEMMAP_BAD_MEMORY:             return BOOT_MEM_BAD;
     case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE: return BOOT_MEM_BOOTLOADER_RECLAIMABLE;
-    case LIMINE_MEMMAP_KERNEL_AND_MODULES:     return BOOT_MEM_KERNEL_AND_MODULES;
 #if LIMINE_API_REVISION >= 2
     case LIMINE_MEMMAP_EXECUTABLE_AND_MODULES: return BOOT_MEM_KERNEL_AND_MODULES;
+#else
+    case LIMINE_MEMMAP_KERNEL_AND_MODULES:     return BOOT_MEM_KERNEL_AND_MODULES;
 #endif
     default:                                    return BOOT_MEM_RESERVED;
     }
@@ -39,6 +42,8 @@ static boot_mem_type_t convert_memmap_type(uint64_t limine_type) {
 
 /* ── boot_init ────────────────────────────────────────────────────────── */
 void boot_init(void) {
+    if (limine_executable_cmdline_request.response)
+        g_boot.cmdline = limine_executable_cmdline_request.response->cmdline;
     /* ── HHDM offset ──────────────────────────────────────────────── */
     struct limine_hhdm_response *hhdm = limine_hhdm_request.response;
     if (!hhdm) {
@@ -142,7 +147,7 @@ void boot_init(void) {
             struct limine_file *f = mod->modules[i];
             mod_buf[i].base    = (void *)f->address;
             mod_buf[i].length  = f->size;
-            mod_buf[i].cmdline = (const char *)f->cmdline;
+            mod_buf[i].cmdline = (const char *)f->string;
         }
         g_boot.modules      = mod_buf;
         g_boot.module_count = mcount;

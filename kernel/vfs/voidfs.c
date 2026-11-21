@@ -578,6 +578,18 @@ bool voidfs_mount_initrd(const void *archive, uint64_t size) {
         if (!node || !tree_add_child(boot, node)) return false;
     }
     if (saw_trailer && tree_add_child(g_root, boot)) {
+        /* These are directory aliases. Executable data remains archive-backed,
+         * so adding PATH locations does not duplicate initrd payloads. */
+        vfs_node_t *binary = new_node(VFS_DIR, "binary", NULL, 0);
+        vfs_node_t *system_binary = new_node(VFS_DIR, "system_binary", NULL, 0);
+        if (!binary || !system_binary || !tree_add_child(g_root, binary) ||
+            !tree_add_child(g_root, system_binary)) return false;
+        for (vfs_node_t *source = boot->child; source; source = source->sibling) {
+            vfs_node_t *a = new_node(VFS_REG, source->name, source->data, source->size);
+            vfs_node_t *b = new_node(VFS_REG, source->name, source->data, source->size);
+            if (!a || !b || !tree_add_child(binary, a) || !tree_add_child(system_binary, b))
+                return false;
+        }
         g_initrd_mounted = true;
         g_initrd_bytes = size;
         kprintf("[VFS] mounted newc initrd at /boot\n\r");
@@ -620,10 +632,9 @@ int64_t voidfs_read_exec_file_alloc(const char *path, void **data, uint64_t *siz
     if (!node) return error;
     if (node->kind == VFS_DIR) return -VE_ISDIR;
     if (node->size == 0) return -VE_NOEXEC;
-    void *copy = kmalloc(node->size);
-    if (!copy) return -VE_NOMEM;
-    for (uint64_t i = 0; i < node->size; i++) ((uint8_t *)copy)[i] = (uint8_t)node->data[i];
-    *data = copy;
+    /* Mounted VFS file data is immutable and backed by the retained initrd
+     * mapping (or kernel-owned static data), so exec can validate it directly. */
+    *data = (void *)node->data;
     *size_out = node->size;
     return 0;
 }

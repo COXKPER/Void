@@ -77,7 +77,7 @@ def main():
                 break
             time.sleep(0.5)
         replies = [
-            ("help", "builtins: help echo pwd cd ls cat pid ver free df lsfs exit"),
+            ("help", "builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot exit"),
             ("ver", "VoidOS 1.0 ABI 1"),
             ("pwd", "/"),
             ("free", "usable:"),
@@ -119,7 +119,7 @@ def main():
     for cmd in ("help", "ver", "pwd", "free", "df", "lsfs", "cd", "ls", "cat", "init"):
         if text.count(cmd) < 2:
             problems.append("'%s' was not echoed back" % cmd)
-    for want in ("builtins: help echo pwd cd ls cat pid ver free df lsfs exit",
+    for want in ("builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot exit",
                  "VoidOS 1.0 ABI 1",
                  "No block devices are mounted.",
                  "Hello, VoidOS!",          # VFS read through the shell

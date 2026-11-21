@@ -14,8 +14,10 @@
 #include <void.h>
 
 #define LINE_MAX 128
+#define PATH_MAX 96
 
 static char line[LINE_MAX];
+static char path_env[PATH_MAX] = "/binary:/system_binary:/boot";
 
 /* ── tiny output helpers (no libc linked into this image) ──────────────── */
 static unsigned long slen(const char *s) {
@@ -92,11 +94,24 @@ static void prompt(void) {
 
 /* ── builtins ──────────────────────────────────────────────────────────── */
 static void builtin_help(void) {
-    outs("builtins: help echo pwd cd ls cat pid ver free df lsfs exit\n");
+    outs("builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot exit\n");
     outs("anything else is exec'd from the embedded images:\n");
     outs("  init elf_test ipc_test fork_test calc srv_test lifecycle\n");
     outs("  vfs_test mm_test malloc_test dynamic_test\n");
     outs("free, df, lsfs show memory, filesystem use, and mounts\n");
+}
+
+static int set_path(char *arg) {
+    if (!arg || arg[0] != 'P' || arg[1] != 'A' || arg[2] != 'T' ||
+        arg[3] != 'H' || arg[4] != '=' || !arg[5]) return 0;
+    unsigned long n = slen(arg + 5);
+    if (n >= sizeof(path_env)) { say_err("PATH", "value too long"); return 1; }
+    for (unsigned long i = 0; i <= n; i++) path_env[i] = arg[5 + i];
+    return 1;
+}
+
+static void builtin_power(char *cmd) {
+    say_err(cmd, "ACPI power control is not supported yet");
 }
 
 static void builtin_echo(char *arg) {
@@ -226,10 +241,49 @@ static void run_external(char *cmd) {
     }
 }
 
+static void run_command(char *cmd) {
+    if (cmd[0] == '/' || (cmd[0] == '.' && cmd[1] == '/') ||
+        (cmd[0] == '.' && cmd[1] == '.' && cmd[2] == '/')) {
+        run_external(cmd);
+        return;
+    }
+    char candidate[PATH_MAX];
+    unsigned long cmdlen = slen(cmd);
+    int elf_suffix = cmdlen >= 4 && cmd[cmdlen - 4] == '.' &&
+        cmd[cmdlen - 3] == 'e' && cmd[cmdlen - 2] == 'l' && cmd[cmdlen - 1] == 'f';
+    const char *p = path_env;
+    while (*p) {
+        unsigned long n = 0;
+        while (p[n] && p[n] != ':') n++;
+        if (n + cmdlen + (elf_suffix ? 2 : 6) < sizeof(candidate)) {
+            unsigned long k = 0;
+            for (; k < n; k++) candidate[k] = p[k];
+            candidate[k++] = '/';
+            for (unsigned long j = 0; j < cmdlen; j++) candidate[k++] = cmd[j];
+            if (!elf_suffix) {
+                candidate[k++] = '.'; candidate[k++] = 'e';
+                candidate[k++] = 'l'; candidate[k++] = 'f';
+            }
+            candidate[k] = '\0';
+            long fd = sys_open(candidate, O_RDONLY);
+            if (fd >= 0) {
+                sys_close((int)fd);
+                run_external(candidate);
+                return;
+            }
+        }
+        p += n;
+        if (*p == ':') p++;
+    }
+    say_err(cmd, "not found in PATH");
+}
+
 /* ── one command line ──────────────────────────────────────────────────── */
 static int dispatch(void) {
     char *cmd = 0, *arg = 0;
     if (!tokenize(&cmd, &arg)) return 1;
+
+    if (set_path(arg)) return 1;
 
     if (seq(cmd, "exit") || seq(cmd, "quit")) return 0;
     if (seq(cmd, "help"))      builtin_help();
@@ -243,7 +297,8 @@ static int dispatch(void) {
     else if (seq(cmd, "free")) builtin_free();
     else if (seq(cmd, "df"))   builtin_df();
     else if (seq(cmd, "lsfs")) builtin_lsfs();
-    else                       run_external(cmd);
+    else if (seq(cmd, "shutdown") || seq(cmd, "poweroff") || seq(cmd, "reboot")) builtin_power(cmd);
+    else                       run_command(cmd);
     return 1;
 }
 
