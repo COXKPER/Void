@@ -61,6 +61,14 @@ typedef struct process process_t;
 #define SYS_fb_fill             514   /* Clipped RGB rectangle */
 #define SYS_mem_info            515   /* PMM free/usable/managed bytes */
 #define SYS_fs_info             516   /* Read-only VFS/initrd summary */
+#define SYS_mkdir               530
+#define SYS_unlink              531
+#define SYS_rmdir               532
+#define SYS_rename              533
+#define SYS_mount               534
+#define SYS_umount              535
+#define SYS_sync                536
+#define SYS_mount_info          537
 #define VOID_ABI_VERSION        1
 
 /* ── fcntl commands ─────────────────────────────────────────────────── */

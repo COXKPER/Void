@@ -1,52 +1,106 @@
-/* VoidOS — VFS internal API
- *
- * The kernel VFS: an embedded in-memory filesystem (initramfs-style tree)
- * served to Ring 3 through the existing fd table.  The data plane is the
- * Process fd table (fd -> vfs_file_t); the VFS core resolves paths against
- * the tree and the fd layer dispatches open/read/write/close/readdir.
- *
- * This file is included only by kernel translation units (syscall dispatch,
- * process teardown) that must call into voidfs.c; userland never sees it.
- */
+/* VoidOS — VFS and filesystem backend interfaces. */
 #ifndef VOID_VOIDFS_H
 #define VOID_VOIDFS_H 1
 
 #include <void/types.h>
 #include <proc/process.h>
 
-/* Boot the embedded filesystem: build the readonly tree rooted at "/".
- * Call once during kernel init, after the heap is online. */
+#define VFS_PATH_MAX 512
+#define VFS_NAME_MAX 96
+#define VFS_MAX_MOUNTS 16
+#define VFS_KIND_REG 0
+#define VFS_KIND_DIR 1
+#define VFS_KIND_SPECIAL 2
+#define VFS_MNT_RO 1u
+
+typedef struct vfs_node vfs_node_t;
+typedef struct vfs_ops vfs_ops_t;
+typedef struct vfs_mount vfs_mount_t;
+typedef struct vfs_file_t vfs_file_t;
+
+/* Backend nodes embed this as their first field. */
+struct vfs_node {
+    uint32_t kind;
+    uint32_t flags;
+    uint64_t size;
+    uint64_t ino;
+    uint64_t open_count;
+    void *private_data;
+};
+
+/* Operations receive the backend mount-private pointer. Reads/writes return
+ * byte counts or negative -VE_* values; mutators return 0 or negative errors. */
+struct vfs_ops {
+    vfs_node_t *(*lookup)(void *fs, vfs_node_t *dir, const char *name);
+    int64_t (*read)(void *fs, vfs_node_t *node, uint64_t pos, void *buf, uint64_t n);
+    int64_t (*write)(void *fs, vfs_node_t *node, uint64_t pos, const void *buf, uint64_t n);
+    int (*create)(void *fs, vfs_node_t *dir, const char *name, vfs_node_t **out);
+    int (*mkdir)(void *fs, vfs_node_t *dir, const char *name, vfs_node_t **out);
+    int (*unlink)(void *fs, vfs_node_t *dir, const char *name);
+    int (*rmdir)(void *fs, vfs_node_t *dir, const char *name);
+    int (*rename)(void *fs, vfs_node_t *old_dir, const char *old_name,
+                  vfs_node_t *new_dir, const char *new_name);
+    int64_t (*readdir)(void *fs, vfs_node_t *dir, uint64_t index,
+                       char *name, uint64_t cap, vfs_node_t **out);
+    int (*truncate)(void *fs, vfs_node_t *node, uint64_t size);
+    const void *(*map_data)(void *fs, vfs_node_t *node, uint64_t *size);
+    void (*release)(void *fs, vfs_node_t *node);
+    int (*sync)(void *fs);
+    void (*destroy)(void *fs, vfs_node_t *root);
+    uint64_t (*used_bytes)(void *fs);
+    uint64_t (*capacity_bytes)(void *fs);
+};
+
+struct vfs_mount {
+    bool inuse;
+    char path[VFS_PATH_MAX];
+    char fstype[16];
+    uint32_t flags;
+    const vfs_ops_t *ops;
+    void *fs;
+    vfs_node_t *root;
+    uint64_t capacity_bytes;
+    uint64_t used_bytes;
+};
+
+typedef struct {
+    char path[VFS_PATH_MAX];
+    char fstype[16];
+    uint32_t flags;
+    uint32_t reserved;
+    uint64_t capacity_bytes;
+    uint64_t used_bytes;
+} void_mount_info_t;
+
+typedef int (*vfs_fs_mount_fn)(const char *source, const char *target);
+
+/* VFS core and initial backends. */
 void voidfs_init(void);
-/* Add a validated newc initrd as /boot; malformed archives are rejected. */
 bool voidfs_mount_initrd(const void *archive, uint64_t size);
 bool voidfs_is_mounted(void);
 bool voidfs_is_initrd_mounted(void);
 uint64_t voidfs_initrd_bytes(void);
 uint64_t voidfs_file_bytes(void);
 bool voidfs_find_file(const char *path, const void **data, uint64_t *size);
-/* Copy a regular file into kernel-owned storage for ELF validation/loading.
- * The returned buffer is kmalloc-owned and released with kfree(). */
 void *voidfs_read_file_alloc(const char *path, uint64_t *size_out);
 int64_t voidfs_read_exec_file_alloc(const char *path, void **data, uint64_t *size_out);
-/* Resolve a user exec path using the caller's cwd and copy the file into
- * kernel memory. Returns -VE_* or 0 and an owned buffer. */
-int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image,
-                         uint64_t *size_out);
-
-/* Per-process fd table is the only handle the syscalls expose; the VFS
- * keeps zero state of its own beyond the tree.  All user pointers are
- * validated by the caller through user_range_ok()/copy_from_user(). */
-
-/* ── fd-table teardown ─────────────────────────────────────────────────
- * On process destroy/exit every VFS descriptor this process still holds
- * has its file object released (the executable image refcount / read-only
- * open-file handle).  Serial fds need nothing. */
+int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image, uint64_t *size_out);
 void vfs_close_process_fds(process_t *p);
+void vfs_file_ref_inc(void *file);
+int vfs_get_file_info(void *file_obj, const char **out_data, uint64_t *out_size, int *out_kind);
+void vfs_put_file_data(const char *data);
 
-/* ── VFS syscall handlers ──────────────────────────────────────────────
- * All int64_t-returning, all negative -VE_* on error.  User pointers are
- * validated inside via user_range_ok()/copy_{from,to}_user (the same
- * HHDM mechanism as syscall.c).  Passed the owning process for that. */
+int vfs_register_fstype(const char *name, vfs_fs_mount_fn fn);
+int vfs_mount(const char *path, const char *fstype, const vfs_ops_t *ops,
+              void *fs, vfs_node_t *root, uint32_t flags);
+int vfs_umount(const char *path);
+vfs_mount_t *vfs_mount_at(const char *path);
+uint32_t vfs_mount_count(void);
+uint32_t vfs_mount_snapshot(void_mount_info_t *out, uint32_t cap);
+int vfs_resolve(const char *path, vfs_mount_t **mount, vfs_node_t **node);
+void vfs_init_defaults(void);
+int tmpfs_mount(const char *source, const char *target);
+
 int64_t sys_vfs_open(process_t *p, uint64_t upath, int flags);
 int64_t sys_vfs_read(process_t *p, int fd, uint64_t ubuf, uint64_t count);
 int64_t sys_vfs_write(process_t *p, int fd, uint64_t ubuf, uint64_t count);
@@ -56,21 +110,13 @@ int64_t sys_vfs_lseek(process_t *p, int fd, int64_t offset, int whence);
 int64_t sys_vfs_chdir(process_t *p, uint64_t upath);
 int64_t sys_vfs_getcwd(process_t *p, uint64_t ubuf, uint64_t size);
 int64_t sys_vfs_readdir(process_t *p, int fd, uint64_t ubuf);
+int64_t sys_vfs_mkdir(process_t *p, uint64_t upath);
+int64_t sys_vfs_unlink(process_t *p, uint64_t upath);
+int64_t sys_vfs_rmdir(process_t *p, uint64_t upath);
+int64_t sys_vfs_rename(process_t *p, uint64_t oldpath, uint64_t newpath);
+int64_t sys_vfs_mount(process_t *p, uint64_t source, uint64_t target,
+                      uint64_t fstype, uint64_t flags);
+int64_t sys_vfs_umount(process_t *p, uint64_t target);
+int64_t sys_vfs_sync(process_t *p);
 
-/* A VFS file object, opaque to everyone but voidfs.c.  Held in the process
- * fd table as `object`; fork shares the same open handle between parent and
- * child (POSIX dup semantics), so the refcount lets the object live until
- * the last close in any process. */
-typedef struct vfs_file_t vfs_file_t;
-
-/* Take one extra reference to a shared open file (fork's fd-table dup). */
-void vfs_file_ref_inc(void *file);
-
-#define VFS_KIND_REG     0
-#define VFS_KIND_DIR     1
-#define VFS_KIND_SPECIAL 2
-
-/* Query regular file data and size from an open VFS file object. */
-int vfs_get_file_info(void *file_obj, const char **out_data, uint64_t *out_size, int *out_kind);
-
-#endif /* VOID_VOIDFS_H */
+#endif

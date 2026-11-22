@@ -101,15 +101,19 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
 
     /* ── argument checks ───────────────────────────────────────────── */
     if (length == 0) return -VE_INVAL;
-    if (length >= USER_MMAP_TOP) return -VE_NOMEM;     /* absurd size   */
-    if (prot == PROT_NONE) return -VE_INVAL;           /* no EXEC nuance */
+    if (length >= USER_MMAP_TOP || length > UINT64_MAX-(PAGE_SIZE-1)) return -VE_NOMEM;
 
     int map_type = flags & (MAP_PRIVATE | MAP_SHARED);
     if (map_type != MAP_PRIVATE && map_type != MAP_SHARED)
         return -VE_INVAL;                              /* must have exactly one */
+    if (prot == PROT_NONE) return -VE_INVAL;
 
     if (flags & ~(MAP_PRIVATE | MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED))
         return -VE_INVAL;                              /* unsupported flag bits */
+    if ((flags & MAP_FIXED) && (addr == 0 || (addr & (PAGE_SIZE - 1)) != 0)) return -VE_INVAL;
+    if ((flags & MAP_FIXED) && addr >= USER_MMAP_TOP) return -VE_INVAL;
+    if ((flags & MAP_FIXED) && addr > UINT64_MAX-length) return -VE_INVAL;
+    if ((flags & MAP_FIXED) && addr + length > USER_MMAP_TOP) return -VE_INVAL;
 
     bool is_anon = (flags & MAP_ANONYMOUS) != 0;
     const char *file_data = NULL;
@@ -125,13 +129,11 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
         int kind = -1;
         int r = vfs_get_file_info(p->fds[fd].object, &file_data, &file_size, &kind);
         if (r < 0) return r;
-        if (kind != VFS_KIND_REG) return -VE_ACCES;
-        if ((offset & (PAGE_SIZE - 1)) != 0) return -VE_INVAL;
-        if (offset > file_size) return -VE_INVAL;
-        if ((flags & MAP_SHARED) && (prot & PROT_WRITE)) {
-            /* Readonly filesystem: shared writable mapping forbidden */
-            return -VE_ACCES;
-        }
+        if (kind != VFS_KIND_REG) { vfs_put_file_data(file_data); return -VE_ACCES; }
+        if ((offset & (PAGE_SIZE - 1)) != 0) { vfs_put_file_data(file_data); return -VE_INVAL; }
+        if (offset > file_size) { vfs_put_file_data(file_data); return -VE_INVAL; }
+        if ((flags & MAP_SHARED) && (prot & PROT_WRITE)) { vfs_put_file_data(file_data); return -VE_ACCES; }
+        if(file_size&&!file_data)return -VE_NOMEM;
     }
 
     uint64_t n = (length + PAGE_SIZE - 1) & PAGE_MASK; /* page align    */
@@ -139,8 +141,7 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
     /* ── choose base ──────────────────────────────────────────────── */
     uint64_t base;
     if (flags & MAP_FIXED) {
-        if (addr == 0 || (addr & (PAGE_SIZE - 1)) != 0) return -VE_INVAL;
-        if (addr >= USER_MMAP_TOP || addr + n < addr || addr + n > USER_MMAP_TOP) return -VE_INVAL;
+        if (addr >= USER_MMAP_TOP || addr + n < addr || addr + n > USER_MMAP_TOP) { vfs_put_file_data(file_data); return -VE_INVAL; }
         /* Unmap existing pages in [addr, addr + n) */
         for (uint64_t va = addr; va < addr + n; va += PAGE_SIZE) {
             uint64_t pte = vmm_get_pte((uint64_t *)p->cr3, va);
@@ -159,12 +160,12 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
         base = addr;
     } else if (addr == 0) {
         int r = um_mmap_reserve(p, n, &base);
-        if (r) return r;
+        if (r) { vfs_put_file_data(file_data); return r; }
     } else {
-        if ((addr & (PAGE_SIZE - 1)) != 0) return -VE_INVAL;  /* aligned */
-        if (addr >= USER_MMAP_TOP)         return -VE_INVAL;  /* stack   */
-        if (addr + n < addr)               return -VE_NOMEM;  /* wrap    */
-        if (!um_range_clear(p, addr, addr + n)) return -VE_INVAL; /* overlap */
+        if ((addr & (PAGE_SIZE - 1)) != 0) { vfs_put_file_data(file_data); return -VE_INVAL; }  /* aligned */
+        if (addr >= USER_MMAP_TOP) { vfs_put_file_data(file_data); return -VE_INVAL; }  /* stack   */
+        if (addr + n < addr) { vfs_put_file_data(file_data); return -VE_NOMEM; }  /* wrap    */
+        if (!um_range_clear(p, addr, addr + n)) { vfs_put_file_data(file_data); return -VE_INVAL; } /* overlap */
         base = addr;
     }
 
@@ -184,6 +185,7 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
                     }
                 }
             }
+            vfs_put_file_data(file_data);
             return -VE_NOMEM;
         }
 
@@ -204,6 +206,7 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
             }
         }
     }
+    vfs_put_file_data(file_data);
     return (long)base;
 }
 
@@ -821,6 +824,47 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
         frame->rax = (uint64_t)sys_vfs_readdir(p, (int32_t)frame->rdi,
                                                frame->rsi);
         return frame;
+
+    case SYS_mkdir:
+        frame->rax = (uint64_t)sys_vfs_mkdir(p, frame->rdi);
+        return frame;
+
+    case SYS_unlink:
+        frame->rax = (uint64_t)sys_vfs_unlink(p, frame->rdi);
+        return frame;
+
+    case SYS_rmdir:
+        frame->rax = (uint64_t)sys_vfs_rmdir(p, frame->rdi);
+        return frame;
+
+    case SYS_rename:
+        frame->rax = (uint64_t)sys_vfs_rename(p, frame->rdi, frame->rsi);
+        return frame;
+
+    case SYS_mount:
+        frame->rax = (uint64_t)sys_vfs_mount(p, frame->rdi, frame->rsi,
+                                               frame->rdx, frame->r10);
+        return frame;
+
+    case SYS_umount:
+        frame->rax = (uint64_t)sys_vfs_umount(p, frame->rdi);
+        return frame;
+
+    case SYS_sync:
+        frame->rax = (uint64_t)sys_vfs_sync(p);
+        return frame;
+
+    case SYS_mount_info: {
+        if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        uint64_t cap = frame->rsi;
+        if (!cap || cap > VFS_MAX_MOUNTS) { frame->rax = (uint64_t)(int64_t)-VE_INVAL; return frame; }
+        uint64_t bytes = cap * sizeof(void_mount_info_t);
+        if (!user_range_ok(p, frame->rdi, bytes, true)) { frame->rax = (uint64_t)(int64_t)-VE_FAULT; return frame; }
+        void_mount_info_t mounts[VFS_MAX_MOUNTS];
+        uint32_t n = vfs_mount_snapshot(mounts, (uint32_t)cap);
+        frame->rax = copy_to_user(p, frame->rdi, mounts, (uint64_t)n * sizeof(mounts[0])) ? n : (uint64_t)(int64_t)-VE_FAULT;
+        return frame;
+    }
 
     default:
         kprintf("[SYSCALL] pid %u: unknown syscall %u\n\r",

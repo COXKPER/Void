@@ -214,6 +214,7 @@ void NO_RETURN kernel_main(void) {
             }
         }
     }
+    vfs_init_defaults();
     dev_init();
     serial_drv_register();
     tty_init();    /* line discipline on top of the serial console */

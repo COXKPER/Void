@@ -41,6 +41,14 @@
 #define SYS_void_info   512     /* Void-native: returns version and ABI */
 #define SYS_mem_info    515
 #define SYS_fs_info     516
+#define SYS_mkdir       530
+#define SYS_unlink      531
+#define SYS_rmdir       532
+#define SYS_rename      533
+#define SYS_mount       534
+#define SYS_umount      535
+#define SYS_sync        536
+#define SYS_mount_info  537
 #define VOID_ABI_VERSION 1
 
 /* ── open(2) flags ──────────────────────────────────────────────────── */
@@ -48,6 +56,11 @@
 #define O_WRONLY 1
 #define O_RDWR   2
 #define O_NONBLOCK 0x800
+#define O_CREAT 0x40
+#define O_EXCL 0x80
+#define O_TRUNC 0x200
+#define O_APPEND 0x400
+#define O_DIRECTORY 0x10000
 
 /* ── fcntl commands ─────────────────────────────────────────────────── */
 #define F_GETFL 3
@@ -133,8 +146,15 @@ static inline long syscall3(long num, long arg0, long arg1, long arg2) {
     return ret;
 }
 
-/* long syscall6(long num, long a0..a5) — R10 carries arg3 (SYSCALL
- * clobbers RCX, exactly as with the IPC wrappers), R8/R9 args 4/5. */
+/* long syscall4(long num, long a0..a3) */
+static inline long syscall4(long num, long a0, long a1, long a2, long a3) {
+    long ret;
+    register long r10 __asm__("r10") = a3;
+    __asm__ volatile ("syscall" : "=a"(ret) : "a"(num), "D"(a0), "S"(a1), "d"(a2), "r"(r10) : "rcx", "r11", "memory");
+    return ret;
+}
+
+
 static inline long syscall6(long num, long a0, long a1, long a2,
                             long a3, long a4, long a5) {
     long ret;
@@ -164,6 +184,12 @@ typedef struct {
     uint64_t initrd_archive_bytes, vfs_file_bytes;
     uint32_t flags, reserved;
 } void_fs_info_t;
+typedef struct {
+    char path[512];
+    char fstype[16];
+    uint32_t flags, reserved;
+    uint64_t capacity_bytes, used_bytes;
+} void_mount_info_t;
 
 static inline long sys_mem_info(void_mem_info_t *out) {
     return syscall1(SYS_mem_info, (long)out);
@@ -171,6 +197,14 @@ static inline long sys_mem_info(void_mem_info_t *out) {
 static inline long sys_fs_info(void_fs_info_t *out) {
     return syscall1(SYS_fs_info, (long)out);
 }
+static inline long sys_mkdir(const char *path) { return syscall1(SYS_mkdir, (long)path); }
+static inline long sys_unlink(const char *path) { return syscall1(SYS_unlink, (long)path); }
+static inline long sys_rmdir(const char *path) { return syscall1(SYS_rmdir, (long)path); }
+static inline long sys_rename(const char *oldpath, const char *newpath) { return syscall2(SYS_rename, (long)oldpath, (long)newpath); }
+static inline long sys_mount(const char *source, const char *target, const char *fstype, unsigned long flags) { return syscall4(SYS_mount, (long)source, (long)target, (long)fstype, (long)flags); }
+static inline long sys_umount(const char *target) { return syscall1(SYS_umount, (long)target); }
+static inline long sys_sync(void) { return syscall0(SYS_sync); }
+static inline long sys_mount_info(void_mount_info_t *out, size_t cap) { return syscall2(SYS_mount_info, (long)out, (long)cap); }
 
 
 
