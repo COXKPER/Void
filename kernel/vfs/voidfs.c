@@ -1,6 +1,8 @@
 /* VoidOS — read-only initramfs-backed voidfs backend. */
 #include <void/voidfs.h>
 #include <void/vfs_internal.h>
+#include <dev/virtio_blk.h>
+#include <void/device.h>
 #include <syscall/syscall.h>
 #include <mm/kheap.h>
 #include <mm/pmm.h>
@@ -22,7 +24,7 @@ void power_request_init(uint32_t kind);
 #define O_ACC_MODE 3
 
 typedef enum { SPECIAL_NULL, SPECIAL_ZERO, SPECIAL_MEMINFO, SPECIAL_UPTIME,
-    SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_TTY,
+    SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_TTY, SPECIAL_BLOCK,
     SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD, SPECIAL_MOUNTS } vfs_special_t;
 
 typedef struct voidfs_node {
@@ -169,6 +171,10 @@ static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, 
     for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = (uint8_t)f->data[pos + i];
     return (int64_t)n;
 }
+static void *voidfs_open(void *fs,vfs_node_t *node,int flags){(void)fs;voidfs_node_t *n=node?(voidfs_node_t *)node->private_data:NULL;if(!n||n->special!=SPECIAL_BLOCK)return NULL;(void)flags;return dev_open("vda");}
+static int voidfs_close(void *fs,vfs_node_t *node,void *handle){(void)fs;(void)node;return handle?dev_close(handle):-VE_BADF;}
+static int64_t voidfs_read_file(void *fs,vfs_node_t *node,void *handle,uint64_t pos,void *buf,uint64_t count){(void)fs;voidfs_node_t *n=node?(voidfs_node_t *)node->private_data:NULL;if(!n||n->special!=SPECIAL_BLOCK||!handle)return -VE_BADF;uint64_t total=virtio_blk_sector_count()*512;if(pos>=total)return 0;if(count>total-pos)count=total-pos;uint64_t first=pos/512,last=(pos+count+511)/512,sectors=last-first;if(sectors>UINT32_MAX)return -VE_INVAL;uint8_t *tmp=kmalloc(sectors*512);if(!tmp)return -VE_NOMEM;int e=virtio_blk_read_blocks(first,(uint32_t)sectors,tmp);if(!e)for(uint64_t i=0;i<count;i++)((uint8_t *)buf)[i]=tmp[pos%512+i];kfree(tmp);return e?e:(int64_t)count;}
+static int64_t voidfs_write_file(void *fs,vfs_node_t *node,void *handle,uint64_t pos,const void *buf,uint64_t count){(void)fs;voidfs_node_t *n=node?(voidfs_node_t *)node->private_data:NULL;if(!n||n->special!=SPECIAL_BLOCK||!handle)return -VE_BADF;uint64_t total=virtio_blk_sector_count()*512;if(pos>total||count>total-pos)return -VE_INVAL;if(!count)return 0;uint64_t first=pos/512,last=(pos+count+511)/512,sectors=last-first;if(sectors>UINT32_MAX)return -VE_INVAL;uint8_t *tmp=kmalloc(sectors*512);if(!tmp)return -VE_NOMEM;int e=virtio_blk_read_blocks(first,(uint32_t)sectors,tmp);if(!e){for(uint64_t i=0;i<count;i++)tmp[pos%512+i]=((const uint8_t *)buf)[i];e=virtio_blk_write_blocks(first,(uint32_t)sectors,tmp);}kfree(tmp);return e?e:(int64_t)count;}
 static int64_t voidfs_readdir(void *fs, vfs_node_t *node, uint64_t index, char *name, uint64_t cap, vfs_node_t **out) {
     (void)fs; voidfs_node_t *d = node ? node->private_data : NULL; if (!d || d->vfs.kind != VFS_KIND_DIR) return -VE_NOTDIR;
     uint64_t i = 0;
@@ -188,7 +194,7 @@ static const void *voidfs_map_data(void *fs, vfs_node_t *node, uint64_t *size) {
     return f->data;
 }
 static int voidfs_truncate(void *fs, vfs_node_t *node, uint64_t size) { (void)fs; (void)node; (void)size; return -VE_ACCES; }
-const vfs_ops_t voidfs_vfs_ops = { .lookup=voidfs_lookup, .read=voidfs_read, .readdir=voidfs_readdir, .map_data=voidfs_map_data, .truncate=voidfs_truncate };
+const vfs_ops_t voidfs_vfs_ops = { .lookup=voidfs_lookup, .read=voidfs_read, .readdir=voidfs_readdir, .map_data=voidfs_map_data, .truncate=voidfs_truncate,.open=voidfs_open,.close=voidfs_close,.read_file=voidfs_read_file,.write_file=voidfs_write_file };
 
 void voidfs_init(void) {
     g_root = NULL; g_initrd_mounted = false; g_initrd_bytes = 0;
@@ -199,6 +205,7 @@ void voidfs_init(void) {
 #define NODE(parent, kind, name, data, size) do { voidfs_node_t *n = new_node(kind,name,data,size); if (!n || tree_add(parent,n)) { kprintf("[VFS] FATAL: node init failed\n\r"); return; } } while (0)
 #define SPECIAL(parent,name,sp) do { voidfs_node_t *n=new_node(VFS_KIND_SPECIAL,name,NULL,0); if(!n){kprintf("[VFS] FATAL: special init failed\n\r");return;} n->special=sp; if(tree_add(parent,n)){kprintf("[VFS] FATAL: special init failed\n\r");return;} } while (0)
     SPECIAL(dev,"null",SPECIAL_NULL); SPECIAL(dev,"zero",SPECIAL_ZERO); SPECIAL(dev,"tty",SPECIAL_TTY); SPECIAL(dev,"kbd",SPECIAL_KBD); SPECIAL(dev,"fb0",SPECIAL_FB);
+    if(virtio_blk_present()){SPECIAL(dev,"vda",SPECIAL_BLOCK);voidfs_node_t *disk=tree_find(dev,"vda");disk->vfs.kind=VFS_KIND_REG;disk->vfs.size=virtio_blk_sector_count()*512;}
     SPECIAL(proc,"meminfo",SPECIAL_MEMINFO); SPECIAL(proc,"uptime",SPECIAL_UPTIME); SPECIAL(proc,"cmdline",SPECIAL_CMDLINE); SPECIAL(proc,"cpuinfo",SPECIAL_CPUINFO);
     SPECIAL(proc,"mounts",SPECIAL_MOUNTS);
     voidfs_node_t *piddir = new_node(VFS_KIND_DIR,"1",NULL,0); if(!piddir||tree_add(proc,piddir)){kprintf("[VFS] FATAL: proc init failed\n\r");return;} SPECIAL(piddir,"status",SPECIAL_STATUS); SPECIAL(power,"state",SPECIAL_POWER);

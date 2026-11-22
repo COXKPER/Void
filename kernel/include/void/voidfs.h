@@ -49,6 +49,10 @@ struct vfs_ops {
     void (*destroy)(void *fs, vfs_node_t *root);
     uint64_t (*used_bytes)(void *fs);
     uint64_t (*capacity_bytes)(void *fs);
+    void *(*open)(void *fs,vfs_node_t *node,int flags);
+    int (*close)(void *fs,vfs_node_t *node,void *handle);
+    int64_t (*read_file)(void *fs,vfs_node_t *node,void *handle,uint64_t pos,void *buf,uint64_t count);
+    int64_t (*write_file)(void *fs,vfs_node_t *node,void *handle,uint64_t pos,const void *buf,uint64_t count);
 };
 
 struct vfs_mount {

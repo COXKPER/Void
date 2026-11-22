@@ -17,6 +17,7 @@ void pmm_init(void);
 
 /* Allocate one physical 4 KiB frame. Returns physical address, or 0 on OOM. */
 uint64_t pmm_alloc_frame(void);
+uint64_t pmm_alloc_contiguous(uint64_t frame_count, uint64_t max_phys);
 
 /* Free a previously allocated physical frame. */
 void pmm_free_frame(uint64_t phys_addr);

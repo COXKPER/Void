@@ -144,6 +144,21 @@ uint64_t pmm_alloc_frame(void) {
     return 0; /* OOM */
 }
 
+uint64_t pmm_alloc_contiguous(uint64_t count,uint64_t max_phys){
+    if(!count||count>total_frames)return 0;
+    uint64_t max_frame=max_phys?max_phys/PAGE_SIZE:total_frames;if(max_frame>total_frames)max_frame=total_frames;
+    if(max_frame<=1||count>max_frame-1)return 0;
+    uint64_t run=0,start=1;
+    for(uint64_t f=1;f<max_frame;f++){
+        if(bit_test(f)){run=0;start=f+1;continue;}
+        if(++run<count)continue;
+        start=f+1-count;
+        for(uint64_t i=0;i<count;i++){bit_set(start+i);frame_refcount[start+i]=1;free_frames--;}
+        return start*PAGE_SIZE;
+    }
+    return 0;
+}
+
 /* ── pmm_free_frame ──────────────────────────────────────────────────── */
 void pmm_free_frame(uint64_t phys_addr) {
     uint64_t frame = phys_addr / PAGE_SIZE;

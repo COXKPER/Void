@@ -54,7 +54,7 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc iso userland system initrd test-initrd
+.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc test-blk iso userland system initrd test-initrd
 all: $(ISO)
 check-font:
 	python3 tools/gen_font.py
@@ -331,6 +331,8 @@ test-rtc:
 	build/test_rtc
 test-simshell: $(ISO)
 	python3 tools/test_simshell.py --iso $(ISO)
+test-blk: $(ISO)
+	python3 tools/test_blk.py --iso $(ISO)
 
 clean:
 	rm -rf build

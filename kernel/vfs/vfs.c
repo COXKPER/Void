@@ -31,7 +31,7 @@ typedef struct { char name[16]; vfs_fs_mount_fn fn; } fstype_t;
 static fstype_t g_fstypes[MAX_FSTYPES];
 static uint32_t g_fstype_count;
 
-struct vfs_file_t { vfs_node_t *node; vfs_mount_t *mount; uint64_t pos, id; int refcount; int flags; };
+struct vfs_file_t { vfs_node_t *node; vfs_mount_t *mount; uint64_t pos, id; int refcount; int flags; void *backend_handle; };
 
 /* Implemented by the writable in-memory backend in tmpfs.c. */
 int tmpfs_mount(const char *source, const char *target);
@@ -144,9 +144,9 @@ void vfs_init_defaults(void) {
 }
 
 static vfs_file_t *get_file(process_t *p,int fd){if(!p||fd<0||fd>=MAX_FDS||p->fds[fd].type!=FD_VFS)return NULL;return p->fds[fd].object;}
-static void release_file(vfs_file_t *f){if(!f)return;if(--f->refcount>0)return;if(f->mount&&f->mount->ops->release)f->mount->ops->release(f->mount->fs,f->node);if(f->node&&f->node->open_count)f->node->open_count--;kfree(f);}
+static void release_file(vfs_file_t *f){if(!f)return;if(--f->refcount>0)return;if(f->mount&&f->mount->ops->close&&f->backend_handle)f->mount->ops->close(f->mount->fs,f->node,f->backend_handle);if(f->mount&&f->mount->ops->release)f->mount->ops->release(f->mount->fs,f->node);if(f->node&&f->node->open_count)f->node->open_count--;kfree(f);}
 void vfs_file_ref_inc(void *obj){vfs_file_t *f=obj;if(f)f->refcount++;}
-int vfs_get_file_info(void *obj,const char **data,uint64_t *size,int *kind){vfs_file_t *f=obj;if(!f||!f->node)return -VE_BADF;if(data)*data=f->mount->ops->map_data?f->mount->ops->map_data(f->mount->fs,f->node,size):NULL;else if(size&&f->mount->ops->map_data)f->mount->ops->map_data(f->mount->fs,f->node,size);if(kind)*kind=(int)f->node->kind;return 0;}
+int vfs_get_file_info(void *obj,const char **data,uint64_t *size,int *kind){vfs_file_t *f=obj;if(!f||!f->node)return -VE_BADF;if(data)*data=f->mount->ops->map_data?f->mount->ops->map_data(f->mount->fs,f->node,size):NULL;else if(size&&f->mount->ops->map_data)f->mount->ops->map_data(f->mount->fs,f->node,size);if(kind)*kind=(int)f->node->kind;if(f->node->kind==VFS_KIND_SPECIAL)return -VE_ACCES;return 0;}
 void vfs_put_file_data(const char *data){if(data)kfree((void *)data);}
 
 static int64_t special_read(process_t *p,vfs_file_t *f,uint64_t ubuf,uint64_t count){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;int64_t r=f->mount->ops->read(f->mount->fs,f->node,f->pos,stage,n);if(r<=0)return r;if(!copy_to_user(p,ubuf,stage,(uint64_t)r))return -VE_FAULT;f->pos+=(uint64_t)r;return r;}
@@ -167,15 +167,14 @@ int64_t sys_vfs_open(process_t *p,uint64_t upath,int flags){
     if(node->kind==VFS_KIND_DIR&&(flags&O_ACCMODE)!=O_RDONLY)return -VE_ISDIR;
     if((flags&O_ACCMODE)!=O_RDONLY&&(m->flags&VFS_MNT_RO))return -VE_ACCES;
     if((flags&O_TRUNC)&&node->kind==VFS_KIND_REG&&(flags&O_ACCMODE)!=O_RDONLY){if(!m->ops->truncate)return -VE_ACCES;e=m->ops->truncate(m->fs,node,0);if(e)return e;}
-    vfs_file_t *f=kmalloc(sizeof(*f));if(!f)return -VE_NOMEM;f->node=node;f->mount=m;f->pos=(flags&O_APPEND)?node->size:0;f->id=++g_file_id;f->refcount=1;f->flags=flags;node->open_count++;
+    void *backend_handle=m->ops->open?m->ops->open(m->fs,node,flags):NULL;if(m->ops->open&&!backend_handle)return -VE_IO;
+    vfs_file_t *f=kmalloc(sizeof(*f));if(!f){if(backend_handle&&m->ops->close)m->ops->close(m->fs,node,backend_handle);return -VE_NOMEM;}f->node=node;f->mount=m;f->pos=(flags&O_APPEND)?node->size:0;f->id=++g_file_id;f->refcount=1;f->flags=flags;f->backend_handle=backend_handle;node->open_count++;
     for(int fd=VFS_ROOT_FDS;fd<MAX_FDS;fd++)if(p->fds[fd].type==FD_NONE){p->fds[fd]=(fd_entry_t){.type=FD_VFS,.object=f,.offset=0,.flags=(uint32_t)flags};return fd;}
-    node->open_count--;kfree(f);return -VE_NOMEM;
+    node->open_count--;if(backend_handle&&m->ops->close)m->ops->close(m->fs,node,backend_handle);kfree(f);return -VE_NOMEM;
 }
-int64_t sys_vfs_read(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(f->node->kind==VFS_KIND_DIR)return -VE_ISDIR;if(!count)return 0;if(ubuf>UINT64_MAX-count)return -VE_FAULT;if(f->node->kind==VFS_KIND_SPECIAL)return special_read(p,f,ubuf,count);
+int64_t sys_vfs_read(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(f->node->kind==VFS_KIND_DIR)return -VE_ISDIR;if(!count)return 0;if(ubuf>UINT64_MAX-count)return -VE_FAULT;if(f->mount->ops->read_file){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;if(!user_range_ok(p,ubuf,n,true))return -VE_FAULT;int64_t r=f->mount->ops->read_file(f->mount->fs,f->node,f->backend_handle,f->pos,stage,n);if(r>0&&copy_to_user(p,ubuf,stage,(uint64_t)r)){f->pos+=(uint64_t)r;return r;}return r>0?-VE_FAULT:r;}if(f->node->kind==VFS_KIND_SPECIAL)return special_read(p,f,ubuf,count);
     uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);int64_t r=f->mount->ops->read?f->mount->ops->read(f->mount->fs,f->node,f->pos,stage,n):-VE_NOSYS;if(r<0)return done?(int64_t)done:r;if(!r)break;if((uint64_t)r>n)return done?(int64_t)done:-VE_IO;if(!copy_to_user(p,ubuf+done,stage,(uint64_t)r))return done?(int64_t)done:-VE_FAULT;done+=(uint64_t)r;f->pos+=(uint64_t)r;if((uint64_t)r<n)break;}return (int64_t)done;}
-int64_t sys_vfs_write(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(!count)return 0;if(ubuf>UINT64_MAX-count)return -VE_FAULT;if(f->node->kind==VFS_KIND_SPECIAL){if(!p)return -VE_PERM;uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);if(!copy_from_user(p,stage,ubuf+done,n))return done?(int64_t)done:-VE_FAULT;if(f->node->private_data){int64_t w=f->mount->ops->write?f->mount->ops->write(f->mount->fs,f->node,f->pos,stage,n):-VE_ACCES;if(w<0)return done?(int64_t)done:w;done+=(uint64_t)w;}}return (int64_t)done;}
-    if((f->flags&O_ACCMODE)==O_RDONLY)return -VE_BADF;
-    if(f->mount->flags&VFS_MNT_RO)return -VE_ACCES;
+int64_t sys_vfs_write(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(!count)return 0;if(ubuf>UINT64_MAX-count)return -VE_FAULT;if((f->flags&O_ACCMODE)==O_RDONLY)return -VE_BADF;if(f->mount->flags&VFS_MNT_RO)return -VE_ACCES;if(f->mount->ops->write_file){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;if(!user_range_ok(p,ubuf,n,false)||!copy_from_user(p,stage,ubuf,n))return -VE_FAULT;int64_t w=f->mount->ops->write_file(f->mount->fs,f->node,f->backend_handle,f->pos,stage,n);if(w>0)f->pos+=(uint64_t)w;return w;}if(f->node->kind==VFS_KIND_SPECIAL){if(!p)return -VE_PERM;uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);if(!copy_from_user(p,stage,ubuf+done,n))return done?(int64_t)done:-VE_FAULT;if(f->node->private_data){int64_t w=f->mount->ops->write?f->mount->ops->write(f->mount->fs,f->node,f->pos,stage,n):-VE_ACCES;if(w<0)return done?(int64_t)done:w;done+=(uint64_t)w;}}return (int64_t)done;}
     if(!f->mount->ops->write)return -VE_ACCES;
     if(f->flags&O_APPEND)f->pos=f->node->size;
     uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);if(!copy_from_user(p,stage,ubuf+done,n))return done?(int64_t)done:-VE_FAULT;int64_t w=f->mount->ops->write(f->mount->fs,f->node,f->pos,stage,n);if(w<0)return done?(int64_t)done:w;if((uint64_t)w>n)return done?(int64_t)done:-VE_IO;done+=(uint64_t)w;f->pos+=(uint64_t)w;if((uint64_t)w<n)break;}return (int64_t)done;}

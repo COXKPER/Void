@@ -17,6 +17,8 @@
 #include <void/device.h>
 #include <void/acpi.h>
 #include <dev/serial_drv.h>
+#include <dev/pci.h>
+#include <dev/virtio_blk.h>
 #include <dev/tty.h>
 #include <dev/kbd.h>
 #include <void/power.h>
@@ -216,6 +218,8 @@ void NO_RETURN kernel_main(void) {
     }
     vfs_init_defaults();
     dev_init();
+    pci_init();
+    virtio_blk_init();
     serial_drv_register();
     tty_init();    /* line discipline on top of the serial console */
     kbd_init();    /* PS/2 keyboard so the framebuffer console can be typed on */
