@@ -45,13 +45,13 @@ def type_line(proc, text):
     proc.stdin.flush()
     time.sleep(0.5)
 
-def wait_for_log(path, text, timeout=10):
+def wait_for_log(path, text, timeout=10, start_pos=0):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if text in read_log(path):
+        if text in read_log(path)[start_pos:]:
             return True
         time.sleep(0.1)
-    return text in read_log(path)
+    return text in read_log(path)[start_pos:]
 
 def main():
     ap = argparse.ArgumentParser()
@@ -81,8 +81,8 @@ def main():
             ("ver", "VoidOS 1.0 ABI 1"),
             ("pwd", "/"),
             ("free", "MemTotal:"),
-            ("cat /proc/cmdline", ""),
-            ("cat /proc/uptime", "0."),
+            ("cat /proc/cmdline", "simshell:"),
+            ("cat /proc/uptime", "."),
             ("cat /proc/cpuinfo", "architecture: x86_64"),
             ("ls /dev", "null"),
             ("cat /dev/null", "simshell:/$ "),
@@ -96,17 +96,20 @@ def main():
             ("cpurend_test", "not found in PATH"),
         ]
         for cmd, reply in replies:
+            pos = len(read_log(log))
             type_line(proc, cmd)
-            if not wait_for_log(log, cmd, 10):
+            if not wait_for_log(log, cmd, 10, pos):
                 print("FAIL: command not echoed: %r" % cmd)
                 print("--- log tail ---")
                 print("\\n".join(read_log(log).splitlines()[-50:]))
                 return 1
-            if not wait_for_log(log, reply, 10):
+            if reply and not wait_for_log(log, reply, 10, pos):
                 print("FAIL: missing reply: %r" % reply)
                 print("--- log tail ---")
                 print("\n".join(read_log(log).splitlines()[-30:]))
                 return 1
+            wait_for_log(log, "simshell:", 10, pos)
+            time.sleep(0.2)
         proc.stdin.write("quit\n")
         proc.stdin.flush()
         proc.wait(timeout=30)

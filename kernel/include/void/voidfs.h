@@ -66,4 +66,11 @@ typedef struct vfs_file_t vfs_file_t;
 /* Take one extra reference to a shared open file (fork's fd-table dup). */
 void vfs_file_ref_inc(void *file);
 
+#define VFS_KIND_REG     0
+#define VFS_KIND_DIR     1
+#define VFS_KIND_SPECIAL 2
+
+/* Query regular file data and size from an open VFS file object. */
+int vfs_get_file_info(void *file_obj, const char **out_data, uint64_t *out_size, int *out_kind);
+
 #endif /* VOID_VOIDFS_H */

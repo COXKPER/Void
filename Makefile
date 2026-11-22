@@ -32,10 +32,10 @@ override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
 # ── userland ELF images ─────────────────────────────────────────────────
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/dynamic_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf
 
-PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/cpurend.elf build/system/rhgdrv.dv
-TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf
+PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/libc.so build/system/cpurend.elf build/system/rhgdrv.dv
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -221,6 +221,13 @@ build/system/cow_test.c.o: system/cow_test.c
 build/system/cow_test.elf: build/system/cow_test.c.o build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
 
+build/system/mmap_test.c.o: system/mmap_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
+
+build/system/mmap_test.elf: build/system/mmap_test.c.o build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
+
 $(LIBC_OBJ): build/system/libc/%.o: system/libc/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(UCFLAGS) -c $< -o $@
@@ -229,6 +236,10 @@ $(LIBC_OBJ): build/system/libc/%.o: system/libc/%.c
 $(LIBC_PIC_OBJ): build/system/libc/%-pic.o: system/libc/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(PICFLAGS) -c $< -o $@
+
+build/system/libc.so: $(LIBC_PIC_OBJ)
+	@mkdir -p $(dir $@)
+	$(LD) $(PICLDFLAGS) -soname libc.so $(LIBC_PIC_OBJ) -o $@
 
 # ── the userland dynamic linker (ld-void.so) ──────────────────────
 # A statically linked ET_EXEC at 0x400000: it must be loadable with no
@@ -260,6 +271,13 @@ build/system/dynamic_test.interp.o: system/ld.so/interp.c
 
 build/system/dynamic_test.elf: build/system/dynamic_test.c.o $(LIBC_PIC_OBJ) build/system/dynamic_test.interp.o
 	$(LD) $(PICLDFLAGS) -e dynamic_main build/system/dynamic_test.c.o $(LIBC_PIC_OBJ) build/system/dynamic_test.interp.o -o $@
+
+build/system/multidso_test.c.o: system/multidso_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(PICFLAGS) -c $< -o $@
+
+build/system/multidso_test.elf: build/system/multidso_test.c.o build/system/libc.so build/system/dynamic_test.interp.o
+	$(LD) $(PICLDFLAGS) -e multidso_main build/system/multidso_test.c.o build/system/dynamic_test.interp.o build/system/libc.so -o $@
 
 # incbin reads the linked user ELFs, so they must exist before nasm runs.
 build/kernel/elf/elf_blobs.asm.o: $(UELF)

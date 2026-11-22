@@ -65,9 +65,31 @@ struct timespec {
 #define PROT_WRITE 2
 #define PROT_EXEC  4
 
+#define MAP_SHARED    0x01
 #define MAP_PRIVATE   0x02
+#define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20    /* == MAP_ANON */
 #define MAP_FAILED    ((void *)-1)
+
+/* Standard errno values */
+#define VE_PERM    1
+#define VE_NOENT   2
+#define VE_IO      5
+#define VE_NOEXEC  8
+#define VE_BADF    9
+#define VE_CHILD   10
+#define VE_AGAIN   11
+#define VE_NOMEM   12
+#define VE_ACCES   13
+#define VE_FAULT   14
+#define VE_BUSY    16
+#define VE_EXIST   17
+#define VE_NOTDIR  20
+#define VE_ISDIR   21
+#define VE_INVAL   22
+#define VE_SPACE   28
+#define VE_NAMETOOLONG 36
+#define VE_NOSYS   38
 
 /* ── syscall wrappers ───────────────────────────────────────────────── */
 

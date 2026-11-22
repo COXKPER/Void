@@ -90,6 +90,7 @@ typedef struct {
 #define DT_NEEDED    1
 #define DT_PLTRELSZ  2
 #define DT_PLTGOT    3
+#define DT_HASH      4
 #define DT_STRTAB    5
 #define DT_SYMTAB    6
 #define DT_RELA      7

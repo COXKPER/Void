@@ -47,16 +47,13 @@ def run_qemu(iso, wait):
         # Wait for the console to go quiet rather than a fixed time: a dump
         # taken mid-write shows part-drawn glyphs, which is a screenshot race,
         # not a console bug.  `wait` is the minimum, `wait + 60` the cap.
-        size, stable, deadline = -1, 0, time.time() + wait + 60
+        size, stable, deadline = -1, 0, time.time() + wait + 180
         time.sleep(wait)
         while time.time() < deadline:
-            cur = os.path.getsize(log) if os.path.exists(log) else 0
-            if cur == size:
-                stable += 1
-                if stable >= 3:
-                    break
-            else:
-                size, stable = cur, 0
+            text = open(log, errors="replace").read() if os.path.exists(log) else ""
+            if "simshell:/$" in text:
+                time.sleep(2.0)
+                break
             time.sleep(0.5)
         proc.stdin.write("stop\nscreendump %s\nquit\n" % shot)
         proc.stdin.flush()

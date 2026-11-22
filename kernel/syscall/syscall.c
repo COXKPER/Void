@@ -65,7 +65,9 @@ int64_t sys_brk(process_t *p, uint64_t addr) {
 #define PROT_READ  1
 #define PROT_WRITE 2
 #define PROT_EXEC  4
+#define MAP_SHARED    0x01
 #define MAP_PRIVATE   0x02
+#define MAP_FIXED     0x10
 #define MAP_ANONYMOUS 0x20
 
 /* ── mmap prot → VMM flags ──────────────────────────────────────────────
@@ -100,16 +102,62 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
     /* ── argument checks ───────────────────────────────────────────── */
     if (length == 0) return -VE_INVAL;
     if (length >= USER_MMAP_TOP) return -VE_NOMEM;     /* absurd size   */
-    if (fd != -1 || offset != 0) return -VE_INVAL;     /* anon only      */
-    if (flags != (MAP_PRIVATE | MAP_ANONYMOUS))
-        return -VE_INVAL;                              /* exactly anon+private */
     if (prot == PROT_NONE) return -VE_INVAL;           /* no EXEC nuance */
+
+    int map_type = flags & (MAP_PRIVATE | MAP_SHARED);
+    if (map_type != MAP_PRIVATE && map_type != MAP_SHARED)
+        return -VE_INVAL;                              /* must have exactly one */
+
+    if (flags & ~(MAP_PRIVATE | MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED))
+        return -VE_INVAL;                              /* unsupported flag bits */
+
+    bool is_anon = (flags & MAP_ANONYMOUS) != 0;
+    const char *file_data = NULL;
+    uint64_t file_size = 0;
+
+    if (is_anon) {
+        if (fd != -1 || offset != 0) return -VE_INVAL;
+    } else {
+        /* File-backed mapping */
+        if (fd == -1) return -VE_INVAL;
+        if (fd < 0 || fd >= MAX_FDS) return -VE_BADF;
+        if (p->fds[fd].type != FD_VFS) return -VE_BADF;
+        int kind = -1;
+        int r = vfs_get_file_info(p->fds[fd].object, &file_data, &file_size, &kind);
+        if (r < 0) return r;
+        if (kind != VFS_KIND_REG) return -VE_ACCES;
+        if ((offset & (PAGE_SIZE - 1)) != 0) return -VE_INVAL;
+        if (offset > file_size) return -VE_INVAL;
+        if ((flags & MAP_SHARED) && (prot & PROT_WRITE)) {
+            /* Readonly filesystem: shared writable mapping forbidden */
+            return -VE_ACCES;
+        }
+    }
 
     uint64_t n = (length + PAGE_SIZE - 1) & PAGE_MASK; /* page align    */
 
     /* ── choose base ──────────────────────────────────────────────── */
     uint64_t base;
-    if (addr == 0) {
+    if (flags & MAP_FIXED) {
+        if (addr == 0 || (addr & (PAGE_SIZE - 1)) != 0) return -VE_INVAL;
+        if (addr >= USER_MMAP_TOP || addr + n < addr || addr + n > USER_MMAP_TOP) return -VE_INVAL;
+        /* Unmap existing pages in [addr, addr + n) */
+        for (uint64_t va = addr; va < addr + n; va += PAGE_SIZE) {
+            uint64_t pte = vmm_get_pte((uint64_t *)p->cr3, va);
+            if (pte & VMM_PRESENT) {
+                uint64_t phys = vmm_unmap_page((uint64_t *)p->cr3, va);
+                if (phys) pmm_free_frame(phys);
+                for (uint32_t i = 0; i < p->umap_count; i++) {
+                    if (p->umap[i].virt == va) {
+                        p->umap[i] = p->umap[p->umap_count - 1];
+                        p->umap_count--;
+                        break;
+                    }
+                }
+            }
+        }
+        base = addr;
+    } else if (addr == 0) {
         int r = um_mmap_reserve(p, n, &base);
         if (r) return r;
     } else {
@@ -120,15 +168,42 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
         base = addr;
     }
 
-    /* ── eager page allocation ─────────────────────────────────────── */
+    /* ── eager page allocation & population ─────────────────────────── */
     uint64_t f = mmap_prot_flags(prot);
-    for (uint64_t va = base; va < base + n; va += PAGE_SIZE)
+    for (uint64_t va = base; va < base + n; va += PAGE_SIZE) {
         if (process_alloc_user_page(p, va, f) != VOID_OK) {
             /* Partial mapping: release what we mapped and fail. */
-            for (uint64_t v = base; v < va; v += PAGE_SIZE)
-                vmm_unmap_page((uint64_t *)p->cr3, v);
+            for (uint64_t v = base; v < va; v += PAGE_SIZE) {
+                uint64_t phys = vmm_unmap_page((uint64_t *)p->cr3, v);
+                if (phys) pmm_free_frame(phys);
+                for (uint32_t i = 0; i < p->umap_count; i++) {
+                    if (p->umap[i].virt == v) {
+                        p->umap[i] = p->umap[p->umap_count - 1];
+                        p->umap_count--;
+                        break;
+                    }
+                }
+            }
             return -VE_NOMEM;
         }
+
+        if (file_data) {
+            uint64_t file_off = offset + (va - base);
+            if (file_off < file_size) {
+                uint64_t chunk = file_size - file_off;
+                if (chunk > PAGE_SIZE) chunk = PAGE_SIZE;
+
+                uint64_t phys = vmm_virt_to_phys((uint64_t *)p->cr3, va);
+                if (phys) {
+                    uint8_t *dst = (uint8_t *)(phys + g_boot.hhdm_offset);
+                    const uint8_t *src = (const uint8_t *)file_data + file_off;
+                    for (uint64_t b = 0; b < chunk; b++) {
+                        dst[b] = src[b];
+                    }
+                }
+            }
+        }
+    }
     return (long)base;
 }
 

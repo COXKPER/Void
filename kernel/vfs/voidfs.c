@@ -320,6 +320,8 @@ static void vfs_build_tree(void) {
         "oneshot /boot/sig_test.elf\n"
         "oneshot /boot/wq_test.elf\n"
         "oneshot /boot/cow_test.elf\n"
+        "oneshot /boot/mmap_test.elf\n"
+        "oneshot /boot/multidso_test.elf\n"
         "respawn /boot/simshell.elf\n";
     vfs_node_t *test_conf = new_node(VFS_REG, "test.conf", test_conf_data,
                                      sizeof(test_conf_data) - 1);
@@ -679,6 +681,16 @@ void vfs_file_ref_inc(void *file) {
     if (f) f->refcount++;
 }
 
+int vfs_get_file_info(void *file_obj, const char **out_data, uint64_t *out_size, int *out_kind) {
+    if (!file_obj) return -VE_BADF;
+    vfs_file_t *f = (vfs_file_t *)file_obj;
+    if (!f->node) return -VE_BADF;
+    if (out_data) *out_data = f->node->data;
+    if (out_size) *out_size = f->node->size;
+    if (out_kind) *out_kind = (int)f->node->kind;
+    return 0;
+}
+
 /* ── fd-table teardown on process destroy/exit ───────────────────────────
  * Close every VFS descriptor still open so no file object leaks. */
 void vfs_close_process_fds(process_t *p) {
@@ -772,12 +784,19 @@ bool voidfs_mount_initrd(const void *archive, uint64_t size) {
          * so adding PATH locations does not duplicate initrd payloads. */
         vfs_node_t *binary = new_node(VFS_DIR, "binary", NULL, 0);
         vfs_node_t *system_binary = new_node(VFS_DIR, "system_binary", NULL, 0);
-        if (!binary || !system_binary || !tree_add_child(g_root, binary) ||
-            !tree_add_child(g_root, system_binary)) return false;
+        vfs_node_t *lib = new_node(VFS_DIR, "lib", NULL, 0);
+        if (!binary || !system_binary || !lib ||
+            !tree_add_child(g_root, binary) ||
+            !tree_add_child(g_root, system_binary) ||
+            !tree_add_child(g_root, lib)) return false;
         for (vfs_node_t *source = boot->child; source; source = source->sibling) {
             vfs_node_t *a = new_node(VFS_REG, source->name, source->data, source->size);
             vfs_node_t *b = new_node(VFS_REG, source->name, source->data, source->size);
-            if (!a || !b || !tree_add_child(binary, a) || !tree_add_child(system_binary, b))
+            vfs_node_t *c = new_node(VFS_REG, source->name, source->data, source->size);
+            if (!a || !b || !c ||
+                !tree_add_child(binary, a) ||
+                !tree_add_child(system_binary, b) ||
+                !tree_add_child(lib, c))
                 return false;
         }
         g_initrd_mounted = true;

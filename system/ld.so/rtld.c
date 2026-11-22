@@ -34,11 +34,74 @@
  */
 #include "rtld.h"
 
-/* ── the two syscalls the rtld needs ─────────────────────────────────────
+/* ── the syscalls the rtld needs ─────────────────────────────────────
  * Written inline rather than pulled from <void.h>: the rtld is linked on its
  * own and must not acquire a libc dependency to report an error. */
-#define SYS_write 1
-#define SYS_exit  60
+#define SYS_read   0
+#define SYS_write  1
+#define SYS_open   2
+#define SYS_close  3
+#define SYS_lseek  8
+#define SYS_mmap   9
+#define SYS_exit   60
+
+#define O_RDONLY    0
+#define PROT_READ   1
+#define PROT_WRITE  2
+#define PROT_EXEC   4
+#define MAP_SHARED  0x01
+#define MAP_PRIVATE 0x02
+#define MAP_FIXED   0x10
+#define MAP_ANON    0x20
+
+static long sys_read(int fd, void *buf, unsigned long n) {
+    long r;
+    __asm__ volatile ("syscall"
+                      : "=a"(r)
+                      : "a"((long)SYS_read), "D"((long)fd), "S"(buf), "d"(n)
+                      : "rcx", "r11", "memory");
+    return r;
+}
+
+static long sys_open(const char *path, int flags) {
+    long r;
+    __asm__ volatile ("syscall"
+                      : "=a"(r)
+                      : "a"((long)SYS_open), "D"(path), "S"((long)flags)
+                      : "rcx", "r11", "memory");
+    return r;
+}
+
+static long sys_close(int fd) {
+    long r;
+    __asm__ volatile ("syscall"
+                      : "=a"(r)
+                      : "a"((long)SYS_close), "D"((long)fd)
+                      : "rcx", "r11", "memory");
+    return r;
+}
+
+static long sys_lseek(int fd, long offset, int whence) {
+    long r;
+    __asm__ volatile ("syscall"
+                      : "=a"(r)
+                      : "a"((long)SYS_lseek), "D"((long)fd), "S"(offset), "d"((long)whence)
+                      : "rcx", "r11", "memory");
+    return r;
+}
+
+static long sys_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, uint64_t off) {
+    long r;
+    register uint64_t r10 __asm__("r10") = (uint64_t)flags;
+    register uint64_t r8  __asm__("r8")  = (uint64_t)fd;
+    register uint64_t r9  __asm__("r9")  = off;
+    __asm__ volatile ("syscall"
+                      : "=a"(r)
+                      : "a"((long)SYS_mmap), "D"(addr), "S"(len), "d"((long)prot),
+                        "r"(r10), "r"(r8), "r"(r9)
+                      : "rcx", "r11", "memory");
+    return r;
+}
 
 static long sys_write(int fd, const void *buf, unsigned long n) {
     long r;
@@ -48,6 +111,25 @@ static long sys_write(int fd, const void *buf, unsigned long n) {
                       : "rcx", "r11", "memory");
     return r;
 }
+
+static int kstreq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+#define MAX_DSOS 8
+
+typedef struct {
+    char             name[64];
+    uint64_t         base;
+    const Elf64_Sym *symtab;
+    const char      *strtab;
+    uint32_t         symcount;
+} dso_t;
+
+static dso_t     g_dsos[MAX_DSOS];
+static int       g_num_dsos = 0;
+static uint64_t  next_dso_base = 0x0000000050000000ULL;
 
 __attribute__((noreturn))
 static void sys_exit(int code) {
@@ -105,13 +187,32 @@ static uint64_t auxv_get(const uint64_t *auxv, uint64_t type, int *found) {
 static uint64_t resolve(const Elf64_Sym *symtab, const char *strtab,
                         uint32_t idx, uint64_t base) {
     const Elf64_Sym *s = &symtab[idx];
-    if (s->st_shndx == SHN_UNDEF) {
-        say("[rtld] undefined symbol: ");
-        say(strtab + s->st_name);
-        say("\n");
-        fail("unresolved import (no DSO loading yet)");
+    if (s->st_shndx != SHN_UNDEF) {
+        return base + s->st_value;
     }
-    return base + s->st_value;
+
+    const char *name = strtab + s->st_name;
+
+    /* Search loaded DSOs */
+    for (int d = 0; d < g_num_dsos; d++) {
+        dso_t *dso = &g_dsos[d];
+        if (!dso->symtab || !dso->strtab) continue;
+
+        for (uint32_t i = 1; i < dso->symcount; i++) {
+            const Elf64_Sym *ds = &dso->symtab[i];
+            if (ds->st_shndx != SHN_UNDEF) {
+                const char *dname = dso->strtab + ds->st_name;
+                if (kstreq(name, dname)) {
+                    return dso->base + ds->st_value;
+                }
+            }
+        }
+    }
+
+    say("[rtld] undefined symbol: ");
+    say(name);
+    say("\n");
+    fail("unresolved import");
 }
 
 /* ── apply one relocation table ──────────────────────────────────────────
@@ -121,6 +222,180 @@ static uint64_t resolve(const Elf64_Sym *symtab, const char *strtab,
  * PT_LOAD page writable-or-not per its flags.  A relocation into a read-only
  * page would fault here — which is the correct outcome, since the toolchain
  * only emits relocations into .data/.got. */
+static void apply_rela(const Elf64_Rela *rela, uint64_t bytes, uint64_t ent,
+                       const Elf64_Sym *symtab, const char *strtab,
+                       uint64_t base, unsigned *counts);
+
+static dso_t *load_dso(const char *soname) {
+    if (!soname || !*soname) return 0;
+
+    for (int i = 0; i < g_num_dsos; i++) {
+        if (kstreq(g_dsos[i].name, soname)) {
+            return &g_dsos[i];
+        }
+    }
+
+    if (g_num_dsos >= MAX_DSOS) fail("too many DSOs");
+
+    /* Try paths: soname, /lib/soname, /boot/soname */
+    int fd = (int)sys_open(soname, O_RDONLY);
+    if (fd < 0) {
+        char path[128];
+        int p = 0;
+        const char *prefix = "/lib/";
+        while (*prefix) path[p++] = *prefix++;
+        const char *s = soname;
+        while (*s && p < 120) path[p++] = *s++;
+        path[p] = '\0';
+        fd = (int)sys_open(path, O_RDONLY);
+    }
+    if (fd < 0) {
+        char path[128];
+        int p = 0;
+        const char *prefix = "/boot/";
+        while (*prefix) path[p++] = *prefix++;
+        const char *s = soname;
+        while (*s && p < 120) path[p++] = *s++;
+        path[p] = '\0';
+        fd = (int)sys_open(path, O_RDONLY);
+    }
+    if (fd < 0) {
+        say("[rtld] cannot find shared library: ");
+        say(soname);
+        say("\n");
+        fail("missing DT_NEEDED library");
+    }
+
+    Elf64_Ehdr ehdr;
+    if (sys_read(fd, &ehdr, sizeof(ehdr)) != sizeof(ehdr)) {
+        fail("cannot read DSO ehdr");
+    }
+    if (ehdr.e_ident[0] != 0x7F || ehdr.e_ident[1] != 'E' ||
+        ehdr.e_ident[2] != 'L'  || ehdr.e_ident[3] != 'F' ||
+        ehdr.e_type != 3 /* ET_DYN */) {
+        fail("invalid DSO ELF header");
+    }
+
+    Elf64_Phdr phdrs[16];
+    if (ehdr.e_phnum > 16) fail("too many phdrs in DSO");
+    sys_lseek(fd, (long)ehdr.e_phoff, 0);
+    uint64_t phsz = ehdr.e_phnum * sizeof(Elf64_Phdr);
+    if (sys_read(fd, phdrs, phsz) != (long)phsz) fail("cannot read DSO phdrs");
+
+    /* Determine total memory span needed */
+    uint64_t max_va = 0;
+    for (uint64_t i = 0; i < ehdr.e_phnum; i++) {
+        if (phdrs[i].p_type == PT_LOAD) {
+            uint64_t top = phdrs[i].p_vaddr + phdrs[i].p_memsz;
+            if (top > max_va) max_va = top;
+        }
+    }
+
+    uint64_t dso_base = next_dso_base;
+    next_dso_base += (max_va + 0xFFF) & ~0xFFFULL;
+    next_dso_base += 0x100000; /* 1 MiB gap between DSOs */
+
+    /* Map PT_LOAD segments via file-backed mmap */
+    for (uint64_t i = 0; i < ehdr.e_phnum; i++) {
+        if (phdrs[i].p_type != PT_LOAD) continue;
+
+        uint64_t vstart = phdrs[i].p_vaddr;
+        uint64_t vpage  = vstart & ~0xFFFULL;
+        uint64_t off    = phdrs[i].p_offset & ~0xFFFULL;
+        uint64_t f_end  = vstart + phdrs[i].p_filesz;
+        uint64_t f_len  = (f_end - vpage + 0xFFF) & ~0xFFFULL;
+
+        int prot = 0;
+        if (phdrs[i].p_flags & 1) prot |= PROT_EXEC;
+        if (phdrs[i].p_flags & 2) prot |= PROT_WRITE;
+        if (phdrs[i].p_flags & 4) prot |= PROT_READ;
+
+        if (f_len > 0) {
+            long mr = sys_mmap(dso_base + vpage, f_len, prot, MAP_PRIVATE | MAP_FIXED, fd, off);
+            if (mr < 0) fail("mmap PT_LOAD failed");
+        }
+
+        /* Handle BSS / trailing zero memory */
+        if (phdrs[i].p_memsz > phdrs[i].p_filesz) {
+            uint64_t bss_start = dso_base + vstart + phdrs[i].p_filesz;
+            uint64_t bss_end   = dso_base + vstart + phdrs[i].p_memsz;
+            uint64_t p_end     = (bss_start + 0xFFF) & ~0xFFFULL;
+
+            /* Zero remainder of the last file page */
+            if (bss_start < p_end) {
+                uint8_t *zp = (uint8_t *)bss_start;
+                while ((uint64_t)zp < p_end && (uint64_t)zp < bss_end) {
+                    *zp++ = 0;
+                }
+            }
+
+            /* Map anonymous pages for the rest of BSS if needed */
+            if (bss_end > p_end) {
+                uint64_t anon_len = (bss_end - p_end + 0xFFF) & ~0xFFFULL;
+                long mr = sys_mmap(p_end, anon_len, prot,
+                                   MAP_PRIVATE | MAP_FIXED | MAP_ANON, -1, 0);
+                if (mr < 0) fail("mmap BSS failed");
+            }
+        }
+    }
+
+    sys_close(fd);
+
+    /* Locate PT_DYNAMIC in DSO */
+    const Elf64_Dyn *dso_dyn = 0;
+    for (uint64_t i = 0; i < ehdr.e_phnum; i++) {
+        if (phdrs[i].p_type == PT_DYNAMIC) {
+            dso_dyn = (const Elf64_Dyn *)(dso_base + phdrs[i].p_vaddr);
+            break;
+        }
+    }
+
+    if (!dso_dyn) fail("DSO has no dynamic section");
+
+    const Elf64_Rela *dso_rela = 0, *dso_jmprel = 0;
+    uint64_t dso_relasz = 0, dso_relaent = 0, dso_pltrelsz = 0;
+    const Elf64_Sym *dso_symtab = 0;
+    const char *dso_strtab = 0;
+    uint32_t dso_symcount = 0;
+
+    for (const Elf64_Dyn *d = dso_dyn; d->d_tag != DT_NULL; d++) {
+        switch (d->d_tag) {
+        case DT_RELA:     dso_rela    = (const Elf64_Rela *)(dso_base + d->d_val); break;
+        case DT_RELASZ:   dso_relasz  = d->d_val;                                  break;
+        case DT_RELAENT:  dso_relaent = d->d_val;                                  break;
+        case DT_JMPREL:   dso_jmprel  = (const Elf64_Rela *)(dso_base + d->d_val); break;
+        case DT_PLTRELSZ: dso_pltrelsz= d->d_val;                                  break;
+        case DT_SYMTAB:   dso_symtab  = (const Elf64_Sym *)(dso_base + d->d_val);  break;
+        case DT_STRTAB:   dso_strtab  = (const char *)(dso_base + d->d_val);       break;
+        case DT_HASH: {
+            const uint32_t *h = (const uint32_t *)(dso_base + d->d_val);
+            dso_symcount = h[1]; /* nchain = number of symbols in SysV hash table */
+            break;
+        }
+        default: break;
+        }
+    }
+
+    dso_t *dso = &g_dsos[g_num_dsos++];
+    int name_i = 0;
+    while (soname[name_i] && name_i < 63) {
+        dso->name[name_i] = soname[name_i];
+        name_i++;
+    }
+    dso->name[name_i] = '\0';
+    dso->base = dso_base;
+    dso->symtab = dso_symtab;
+    dso->strtab = dso_strtab;
+    dso->symcount = dso_symcount;
+
+    /* Relocate DSO internally */
+    unsigned dso_counts[4] = {0, 0, 0, 0};
+    apply_rela(dso_rela, dso_relasz, dso_relaent, dso_symtab, dso_strtab, dso_base, dso_counts);
+    apply_rela(dso_jmprel, dso_pltrelsz, dso_relaent, dso_symtab, dso_strtab, dso_base, dso_counts);
+
+    return dso;
+}
+
 static void apply_rela(const Elf64_Rela *rela, uint64_t bytes, uint64_t ent,
                        const Elf64_Sym *symtab, const char *strtab,
                        uint64_t base, unsigned *counts) {
@@ -225,11 +500,12 @@ uint64_t rtld_main(const uint64_t *frame) {
         }
     }
 
-    if (needed) {
-        /* Honest about the limit rather than failing late inside a call into
-         * an unloaded object. */
-        say("[rtld] warning: DT_NEEDED present but DSO loading is not "
-            "implemented; imports must be resolvable in-image\n");
+    /* ── load DT_NEEDED DSOs first ─────────────────────────────────── */
+    for (const Elf64_Dyn *d = dyn; d->d_tag != DT_NULL; d++) {
+        if (d->d_tag == DT_NEEDED && strtab) {
+            const char *soname = strtab + d->d_val;
+            load_dso(soname);
+        }
     }
 
     /* counts: RELATIVE, GLOB_DAT, JUMP_SLOT, 64 */
