@@ -74,8 +74,13 @@ bool um_range_clear(process_t *p, uint64_t start, uint64_t end);
 int um_mmap_reserve(process_t *p, uint64_t length, uint64_t *out);
 
 /* Unmap and free every allocated user page at/above `start` (used by
- * munmap and brk shrink).  Only pages wholly within the caller-owned
- * lower half are released; the user stack is never touched. */
+ * brk shrink).  Only pages wholly within the caller-owned lower half are
+ * released; the user stack is never touched. */
 void um_release_from(process_t *p, uint64_t start);
+
+/* Unmap and free every allocated user page in [start,end) (used by munmap).
+ * Unlike um_release_from this never touches pages outside the range, so
+ * releasing one mapping cannot destroy an unrelated mapping above it. */
+void um_release_range(process_t *p, uint64_t start, uint64_t end);
 
 #endif /* VOID_USER_MEM_H */

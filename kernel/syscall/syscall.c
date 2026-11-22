@@ -208,10 +208,11 @@ long sys_mmap(process_t *p, uint64_t addr, uint64_t length, int prot,
 }
 
 /* ── sys_munmap ─────────────────────────────────────────────────────────
- * Release a page-aligned [addr, addr+length) range.  Every page inside the
- * caller-owned user half at/above US_CODE_BASE is unmapped and its frame
- * freed; the range may span partly-mapped spans (page walk finds them).  A
- * range is refused only when it would touch the user stack — which no
+ * Release a page-aligned [addr, addr+length) range.  Only pages inside that
+ * range are unmapped and freed, so releasing a low mapping leaves mappings
+ * above it intact (the anonymous region grows down, so this matters).  The
+ * range may span partly-mapped spans; the page walk finds what is there.
+ * A range is refused only when it would touch the user stack, which no
  * process may unmap.  Linux keeps the code/data image mapped; an exec'd
  * new image re-maps it rather than munmap'ing.
  */
@@ -223,7 +224,7 @@ long sys_munmap(process_t *p, uint64_t addr, uint64_t length) {
     uint64_t n = (length + PAGE_SIZE - 1) & PAGE_MASK;
     if (addr + n < addr || addr + n > USER_MMAP_TOP) return -VE_INVAL; /* stack */
 
-    um_release_from(p, addr);
+    um_release_range(p, addr, addr + n);
     return 0;
 }
 

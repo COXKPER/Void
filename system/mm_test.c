@@ -133,6 +133,29 @@ int main(void) {
     check("munmap never", (long)sys_munmap((void *)0x10000000, 4096), "0",
           sys_munmap((void *)0x10000000, 4096) == 0);
 
+    /* 12b: munmap must release only the requested range.  The anonymous
+     * region grows down, so a later mapping sits *below* an earlier one.
+     * Unmapping the lower mapping must leave the higher one intact; a
+     * range-blind munmap that freed every page at/above addr would wipe
+     * the whole region above the released address. */
+    {
+        void *hi = sys_mmap((void *)0, 4096, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void *lo = sys_mmap((void *)0, 4096, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (hi != MAP_FAILED && lo != MAP_FAILED && (unsigned long)lo < (unsigned long)hi) {
+            poke_and_verify((volatile unsigned char *)hi, 4096);
+            poke_and_verify((volatile unsigned char *)lo, 4096);
+            long r = sys_munmap(lo, 4096);
+            int intact = ((volatile unsigned char *)hi)[0] == 0xAA &&
+                         ((volatile unsigned char *)hi)[4095] == 0xAA;
+            check("munmap range-local", r, "0", r == 0 && intact);
+            sys_munmap(hi, 4096);
+        } else {
+            check("munmap range-local", -1, "0", 0);
+        }
+    }
+
     /* 13/14/15: mmap rejections. */
     check("mmap len0", (long)sys_mmap((void *)0, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
           "-22", sys_mmap((void *)0, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == (void *)-22);

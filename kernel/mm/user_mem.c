@@ -38,6 +38,23 @@ void um_release_from(process_t *p, uint64_t start) {
     }
 }
 
+/* Release exactly [start,end).  munmap needs this: the anonymous region grows
+ * down, so a low mapping is released while higher ones must survive. */
+void um_release_range(process_t *p, uint64_t start, uint64_t end) {
+    if (!p || !p->cr3 || start >= end) return;
+    if (end > USER_MMAP_TOP) end = USER_MMAP_TOP;
+    for (uint32_t i = 0; i < p->umap_count; ) {
+        uint64_t va = p->umap[i].virt;
+        if (va >= start && va < end) {
+            vmm_unmap_page((uint64_t *)p->cr3, va);
+            pmm_free_frame(p->umap[i].phys);
+            umap_remove(p, i);
+        } else {
+            i++;
+        }
+    }
+}
+
 /* ── user heap (brk) ─────────────────────────────────────────────────── */
 
 bool um_brk_contains(process_t *p, uint64_t addr) {
