@@ -16,6 +16,8 @@
 #include <mm/kheap.h>
 #include <arch/x86_64/gdt.h>
 #include <dev/serial.h>
+#include <dev/console.h>
+#include <syscall/syscall.h>
 #include <void/boot.h>
 
 #define MAX_THREADS         64
@@ -77,6 +79,10 @@ void sched_init(void) {
         threads[i].tid   = 0;
         threads[i].proc  = NULL;
         threads[i].next  = NULL;
+        threads[i].wq_next = NULL;
+        threads[i].wake_tick = 0;
+        threads[i].wake_reason = 0;
+        threads[i].in_wq = NULL;
     }
 
     /* Thread 0: the current boot execution context.
@@ -139,6 +145,10 @@ uint32_t sched_create_kthread(thread_func_t func, void *arg) {
     frame->r14 = frame->r15 = 0;
 
     t->rsp = (uint64_t)frame;
+    t->wq_next = NULL;
+    t->wake_tick = 0;
+    t->wake_reason = 0;
+    t->in_wq = NULL;
 
     /* Insert into circular ready queue after current */
     t->next = current->next;
@@ -169,6 +179,8 @@ isr_frame_t *sched_tick(isr_frame_t *frame) {
     current->rsp = (uint64_t)frame;
     if (current->state == THREAD_RUNNING)
         current->state = THREAD_READY;
+
+    sched_check_timeouts(ktime_ticks());
 
     /* Pick next */
     thread_t *next = pick_next();
@@ -236,6 +248,10 @@ thread_t *sched_adopt_thread(uint64_t rsp, uint64_t cr3, void *proc,
     t->stack_base = kstack_base;
     t->stack_size = kstack_size;
     t->state      = THREAD_READY;
+    t->wq_next    = NULL;
+    t->wake_tick  = 0;
+    t->wake_reason = 0;
+    t->in_wq      = NULL;
 
     t->next = current->next;
     current->next = t;
@@ -245,4 +261,106 @@ thread_t *sched_adopt_thread(uint64_t rsp, uint64_t cr3, void *proc,
 void sched_start(void) {
     scheduler_active = true;
     kprintf("[SCHED] Scheduler active.\n\r");
+}
+
+/* ── wait queue API ───────────────────────────────────────────────────── */
+
+void wq_init(wait_queue_t *wq) {
+    if (wq) wq->head = NULL;
+}
+
+static void wq_add(wait_queue_t *wq, thread_t *t) {
+    if (!wq || !t) return;
+    t->wq_next = wq->head;
+    wq->head = t;
+    t->in_wq = wq;
+}
+
+void wq_remove(wait_queue_t *wq, thread_t *t) {
+    if (!wq || !t) return;
+    thread_t **curr = &wq->head;
+    while (*curr) {
+        if (*curr == t) {
+            *curr = t->wq_next;
+            t->wq_next = NULL;
+            t->in_wq = NULL;
+            return;
+        }
+        curr = &(*curr)->wq_next;
+    }
+}
+
+void wq_wake_one(wait_queue_t *wq) {
+    if (!wq || !wq->head) return;
+    thread_t *t = wq->head;
+    wq->head = t->wq_next;
+    t->wq_next = NULL;
+    t->in_wq = NULL;
+    t->wake_tick = 0;
+    t->wake_reason = 0;
+    t->state = THREAD_READY;
+    if (t->proc) t->proc->state = PROC_READY;
+}
+
+void wq_wake_all(wait_queue_t *wq) {
+    if (!wq) return;
+    while (wq->head) {
+        wq_wake_one(wq);
+    }
+}
+
+int wq_sleep_timeout(wait_queue_t *wq, uint64_t timeout_ticks) {
+    thread_t *t = sched_current();
+    if (!t) return -VE_PERM;
+    process_t *p = t->proc;
+    if (p && ((p->signal_pending & ~p->signal_mask) != 0)) {
+        return -VE_INTR;
+    }
+
+    t->wake_reason = 0;
+    if (timeout_ticks > 0) {
+        t->wake_tick = ktime_ticks() + timeout_ticks;
+    } else {
+        t->wake_tick = 0;
+    }
+
+    if (wq) {
+        wq_add(wq, t);
+    }
+    t->state = THREAD_BLOCKED;
+    if (p) p->state = PROC_BLOCKED;
+
+    sched_yield();
+
+    /* Thread resumed after wakeup */
+    if (t->in_wq) {
+        wq_remove(t->in_wq, t);
+    }
+    t->wake_tick = 0;
+    t->state = THREAD_RUNNING;
+    if (p) p->state = PROC_RUNNING;
+
+    if (t->wake_reason == -VE_INTR || (p && ((p->signal_pending & ~p->signal_mask) != 0))) {
+        return -VE_INTR;
+    }
+    return t->wake_reason; /* 0 for normal wakeup, 1 for timeout */
+}
+
+int wq_sleep(wait_queue_t *wq) {
+    return wq_sleep_timeout(wq, 0);
+}
+
+void sched_check_timeouts(uint64_t current_ticks) {
+    for (int i = 0; i < MAX_THREADS; i++) {
+        thread_t *t = &threads[i];
+        if (t->state == THREAD_BLOCKED && t->wake_tick > 0 && current_ticks >= t->wake_tick) {
+            t->wake_tick = 0;
+            t->wake_reason = 1; /* timeout */
+            if (t->in_wq) {
+                wq_remove(t->in_wq, t);
+            }
+            t->state = THREAD_READY;
+            if (t->proc) t->proc->state = PROC_READY;
+        }
+    }
 }

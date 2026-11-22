@@ -28,6 +28,7 @@
 #define IPC_MAX_MESSAGE_SIZE  512
 #define IPC_MAX_QUEUE_DEPTH   16
 #define IPC_INVALID_HANDLE    -1
+#define IPC_NOWAIT            0x01
 
 /* ── Error codes (negated errno, same as Void VE_* pattern) ────────── */
 #define IPC_E_OK       0
@@ -66,7 +67,7 @@ int32_t sys_ipc_send(int32_t dest_handle, uint32_t tag,
  * (poll semantics), negative error code on failure.
  * User buffer must be provided and validated before copy. */
 int32_t sys_ipc_recv(int32_t handle, uint32_t *tag_out,
-                     void *data_out, uint32_t max_len);
+                     void *data_out, uint32_t max_len, uint32_t flags);
 
 /* Close an IPC endpoint identified by handle.
  * Subsequent sends to this endpoint will fail with -EBADF.

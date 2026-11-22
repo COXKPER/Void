@@ -29,15 +29,20 @@
 #include <dev/serial_drv.h>
 #include <dev/tty.h>
 #include <dev/kbd.h>
+#include <sched/sched.h>
 #include <syscall/syscall.h>   /* VE_* errno values */
+
+#define O_NONBLOCK 0x800
 
 /* ── line-discipline state ──────────────────────────────────────────────── */
 #define TTY_LINE_MAX     256      /* staged input capacity (incl. NUL)     */
 #define TTY_ECHO_DEFAULT 1
 
-static char     tty_line[TTY_LINE_MAX];  /* cooked input staged for read  */
-static uint64_t tty_line_len = 0;        /* bytes staged (incl. trailing \n) */
-static uint8_t  tty_echo     = TTY_ECHO_DEFAULT;
+static char         tty_line[TTY_LINE_MAX];  /* cooked input staged for read  */
+static uint64_t     tty_line_len = 0;        /* bytes staged (incl. trailing \n) */
+static uint8_t      tty_echo     = TTY_ECHO_DEFAULT;
+static bool         tty_eof      = false;
+static wait_queue_t tty_wq;
 
 /* Output goes through the kernel console, so echo, user writes and kernel
  * logs share one terminal and one cursor (see <dev/console.h>). */
@@ -45,6 +50,8 @@ static uint8_t  tty_echo     = TTY_ECHO_DEFAULT;
 void tty_init(void) {
     tty_line_len = 0;
     tty_echo     = TTY_ECHO_DEFAULT;
+    tty_eof      = false;
+    wq_init(&tty_wq);
 }
 
 /* ── ioctl: minimal terminal-state surface ───────────────────────────────
@@ -99,6 +106,7 @@ static void tty_feed(int raw) {
         tty_echo_byte('\n');
         if (tty_line_len < TTY_LINE_MAX - 1)
             tty_line[tty_line_len++] = '\n';
+        wq_wake_all(&tty_wq);
         return;
     }
 
@@ -112,6 +120,8 @@ static void tty_feed(int raw) {
 
     if (c == 0x04) {              /* EOF: flush staged data */
         tty_line_len = 0;
+        tty_eof = true;
+        wq_wake_all(&tty_wq);
         return;
     }
 
@@ -128,33 +138,69 @@ static void tty_feed(int raw) {
         tty_line[tty_line_len++] = c;
 }
 
-/* ── read: drain staged input, non-blocking ──────────────────────────────
- * Pumps the UART once (gathering whatever is ready), then hands the caller
- * as much staged data as fits.  Returns the byte count (0 when nothing is
- * staged — the poll semantics the old FD_SERIAL read had), or -errno.  The
- * caller copies into user space; `buf` is a kernel staging buffer. */
-int tty_read(uint64_t buf, uint64_t n) {
-    /* Pump currently-available input into the discipline.  Two sources: the
-     * PS/2 keyboard (framebuffer console) and COM1 (serial console).  No
-     * blocking: when neither has anything, we return what we staged. */
+/* ── poll: gather UART and PS/2 input into discipline ───────────────── */
+bool tty_has_waiters(void) {
+    return tty_wq.head != NULL;
+}
+
+void tty_poll(void) {
     for (int spins = 0; spins < 128; spins++) {
         int raw = kbd_getchar();
         if (raw < 0) raw = serial_getchar();
         if (raw < 0) break;
         tty_feed(raw);
     }
+}
+
+/* ── read: drain staged input, blocking on wait queue unless O_NONBLOCK ── */
+int tty_read(uint64_t buf, uint64_t n, uint32_t flags) {
+    tty_poll();
+
+    while (1) {
+        bool line_ready = false;
+        for (uint64_t i = 0; i < tty_line_len; i++) {
+            if (tty_line[i] == '\n') {
+                line_ready = true;
+                break;
+            }
+        }
+        if (tty_eof || tty_line_len >= TTY_LINE_MAX - 1) {
+            line_ready = true;
+        }
+
+        if (line_ready) {
+            break;
+        }
+
+        if (flags & O_NONBLOCK) {
+            return 0;
+        }
+
+        int r = wq_sleep(&tty_wq);
+        if (r == -VE_INTR) {
+            return -VE_INTR;
+        }
+        tty_poll();
+    }
 
     uint64_t got = 0;
     char *out = (char *)buf;
     while (got < n && got < tty_line_len) {
-        out[got] = tty_line[got];
+        char c = tty_line[got];
+        out[got] = c;
         got++;
+        if (c == '\n') break;
     }
 
     /* consume the handed-out prefix */
     for (uint64_t i = got; i < tty_line_len; i++)
         tty_line[i - got] = tty_line[i];
     tty_line_len -= got;
+
+    if (got == 0 && tty_eof) {
+        tty_eof = false;
+        return 0;
+    }
 
     return (got > 0) ? (int)got : 0;
 }
@@ -212,7 +258,7 @@ void tty_selftest(void) {
     /* tty_read drains the staged line into a caller buffer */
     {
         char buf[8] = {0};
-        int r = tty_read((uint64_t)(uintptr_t)buf, sizeof(buf));
+        int r = tty_read((uint64_t)(uintptr_t)buf, sizeof(buf), 0);
         CHK("read drains staged line", r == 2 && buf[0] == 'a' && buf[1] == '\n');
         CHK("read leaves empty discipline", tty_line_len == 0);
     }
@@ -222,7 +268,7 @@ void tty_selftest(void) {
     tty_feed(0x04);
     {
         char buf[8] = {0};
-        int r = tty_read((uint64_t)(uintptr_t)buf, sizeof(buf));
+        int r = tty_read((uint64_t)(uintptr_t)buf, sizeof(buf), 0);
         CHK("eof flushes line", r == 0 && tty_line_len == 0);
     }
 
@@ -233,7 +279,7 @@ void tty_selftest(void) {
         for (int i = 0; i < TTY_LINE_MAX + 5; i++) tty_feed('z');
         CHK("buffer never overflows", tty_line_len <= TTY_LINE_MAX - 1);
         char buf[512] = {0};
-        int r = tty_read((uint64_t)(uintptr_t)buf, sizeof(buf));
+        int r = tty_read((uint64_t)(uintptr_t)buf, sizeof(buf), 0);
         CHK("overflow drains to cap", r == TTY_LINE_MAX - 1);
         tty_init();
     }

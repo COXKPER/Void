@@ -62,6 +62,9 @@ void gop_selftest(void);
 static isr_frame_t *timer_handler(isr_frame_t *frame) {
     ktime_tick();
     kbd_poll();
+    if (tty_has_waiters()) {
+        tty_poll();
+    }
     return sched_tick(frame);
 }
 

@@ -290,7 +290,7 @@ static int64_t sys_read(process_t *p, int32_t fd, uint64_t ubuf, uint64_t count)
     uint64_t to_read = count > sizeof(buf) ? sizeof(buf) : count;
     int nread;
     if (p->fds[fd].type == FD_TTY)
-        nread = tty_read((uint64_t)(uintptr_t)buf, to_read);
+        nread = tty_read((uint64_t)(uintptr_t)buf, to_read, p->fds[fd].flags);
     else
         nread = dev_read(serial_drv_instance(), (uint64_t)(uintptr_t)buf, to_read);
     if (nread < 0) return (int64_t)nread;
@@ -300,6 +300,49 @@ static int64_t sys_read(process_t *p, int32_t fd, uint64_t ubuf, uint64_t count)
             return -VE_FAULT;
     }
     return (int64_t)nread;
+}
+
+int64_t sys_nanosleep(process_t *p, const struct timespec *req, struct timespec *rem) {
+    if (!p) return -VE_PERM;
+    if (!req) return -VE_FAULT;
+
+    struct timespec ts;
+    if (!copy_from_user(p, &ts, (uint64_t)req, sizeof(struct timespec))) {
+        return -VE_FAULT;
+    }
+
+    if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000LL) {
+        return -VE_INVAL;
+    }
+
+    if (ts.tv_sec == 0 && ts.tv_nsec == 0) {
+        return 0;
+    }
+
+    /* Convert to timer ticks (100 Hz = 10ms per tick) */
+    uint64_t ticks = (uint64_t)ts.tv_sec * 100ULL + ((uint64_t)ts.tv_nsec + 9999999ULL) / 10000000ULL;
+    if (ticks == 0 && (ts.tv_sec > 0 || ts.tv_nsec > 0)) {
+        ticks = 1;
+    }
+
+    uint64_t start_tick = ktime_ticks();
+    int r = wq_sleep_timeout(NULL, ticks);
+
+    if (r == -VE_INTR) {
+        if (rem) {
+            uint64_t elapsed_ticks = ktime_ticks() - start_tick;
+            struct timespec rem_ts = {0, 0};
+            if (elapsed_ticks < ticks) {
+                uint64_t remaining_ticks = ticks - elapsed_ticks;
+                rem_ts.tv_sec = (int64_t)(remaining_ticks / 100ULL);
+                rem_ts.tv_nsec = (int64_t)((remaining_ticks % 100ULL) * 10000000ULL);
+            }
+            (void)copy_to_user(p, (uint64_t)rem, &rem_ts, sizeof(struct timespec));
+        }
+        return -VE_INTR;
+    }
+
+    return 0;
 }
 
 /* ── sys_write ───────────────────────────────────────────────────────────
@@ -574,6 +617,11 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
         return frame;
     }
 
+    case SYS_nanosleep:
+        frame->rax = (uint64_t)sys_nanosleep(p, (const struct timespec *)frame->rdi,
+                                            (struct timespec *)frame->rsi);
+        return frame;
+
     case SYS_sched_yield:
         frame->rax = 0;
         /* Reuse the scheduler's switch path: it saves this frame and hands
@@ -606,7 +654,7 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
     case SYS_ipc_recv:
         frame->rax = (uint64_t)(int64_t)sys_ipc_recv(
             (int32_t)frame->rdi, (uint32_t *)frame->rsi,
-            (void *)frame->rdx, (uint32_t)frame->r10
+            (void *)frame->rdx, (uint32_t)frame->r10, (uint32_t)frame->r8
         );
         return frame;
 
@@ -653,6 +701,25 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
     case SYS_close:
         frame->rax = (uint64_t)sys_vfs_close(p, (int32_t)frame->rdi);
         return frame;
+
+    case SYS_fcntl: {
+        int32_t fd = (int32_t)frame->rdi;
+        int cmd = (int)frame->rsi;
+        uint64_t arg = frame->rdx;
+        if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE) {
+            frame->rax = (uint64_t)(-VE_BADF);
+            return frame;
+        }
+        if (cmd == F_GETFL) {
+            frame->rax = (uint64_t)p->fds[fd].flags;
+        } else if (cmd == F_SETFL) {
+            p->fds[fd].flags = (uint32_t)arg;
+            frame->rax = 0;
+        } else {
+            frame->rax = (uint64_t)(-VE_INVAL);
+        }
+        return frame;
+    }
 
     case SYS_lseek:
         frame->rax = (uint64_t)sys_vfs_lseek(p, (int32_t)frame->rdi,

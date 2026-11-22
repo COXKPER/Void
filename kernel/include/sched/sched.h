@@ -22,6 +22,7 @@ typedef enum {
 
 /* ── Thread Control Block ────────────────────────────────────────────── */
 struct process;   /* forward: proc/process.h */
+struct wait_queue;
 
 typedef struct thread {
     uint64_t        rsp;            /* saved kernel RSP (top of isr_frame_t) */
@@ -32,7 +33,18 @@ typedef struct thread {
     thread_state_t  state;
     struct process *proc;           /* owning process (NULL = raw kthread) */
     struct thread  *next;           /* circular ready queue link */
+
+    /* Wait queue and sleep/timeout integration */
+    struct thread      *wq_next;
+    uint64_t            wake_tick;      /* 0 if no timeout; absolute tick count */
+    int                 wake_reason;    /* 0 = wake, 1 = timeout, -VE_INTR = signal */
+    struct wait_queue  *in_wq;
 } thread_t;
+
+/* ── Kernel Wait Queue Primitive ──────────────────────────────────────── */
+typedef struct wait_queue {
+    thread_t *head;
+} wait_queue_t;
 
 typedef void (*thread_func_t)(void *arg);
 
@@ -70,5 +82,14 @@ thread_t *sched_current(void);
 
 /* Activate preemptive scheduling (call after creating initial threads). */
 void sched_start(void);
+
+/* ── wait queue API ───────────────────────────────────────────────────── */
+void wq_init(wait_queue_t *wq);
+int  wq_sleep(wait_queue_t *wq);
+int  wq_sleep_timeout(wait_queue_t *wq, uint64_t timeout_ticks);
+void wq_wake_one(wait_queue_t *wq);
+void wq_wake_all(wait_queue_t *wq);
+void wq_remove(wait_queue_t *wq, thread_t *t);
+void sched_check_timeouts(uint64_t current_ticks);
 
 #endif /* VOID_SCHED_H */

@@ -251,10 +251,22 @@ process_t *process_kernel(void) { return &proc_table[0]; }
 
 int64_t process_queue_signal(pid_t_v pid, int sig) {
     if (sig < 1 || sig > 31) return -VE_INVAL;
-    process_t *p=process_get(pid);
-    if (!p || p->state==PROC_ZOMBIE) return -VE_NOENT;
+    process_t *p = process_get(pid);
+    if (!p || p->state == PROC_ZOMBIE) return -VE_NOENT;
     p->signal_pending |= 1ULL << sig;
-    if (p->state==PROC_BLOCKED) { p->state=PROC_READY; if(p->thread)p->thread->state=THREAD_READY; }
+    if (p->state == PROC_BLOCKED) {
+        if ((p->signal_pending & ~p->signal_mask) != 0) {
+            p->state = PROC_READY;
+            if (p->thread && p->thread->state == THREAD_BLOCKED) {
+                p->thread->wake_reason = -VE_INTR;
+                if (p->thread->in_wq) {
+                    wq_remove(p->thread->in_wq, p->thread);
+                }
+                p->thread->wake_tick = 0;
+                p->thread->state = THREAD_READY;
+            }
+        }
+    }
     return 0;
 }
 

@@ -8,6 +8,7 @@
 #include <void/types.h>
 #include <ipc/ipc.h>
 #include <proc/process.h>
+#include <sched/sched.h>
 
 /* ── IPC Endpoint (kernel-side message queue) ────────────────────── */
 typedef struct ipc_endpoint {
@@ -20,6 +21,7 @@ typedef struct ipc_endpoint {
     uint32_t queue_head;                        /* Next read position */
     uint32_t queue_tail;                        /* Next write position */
     uint32_t queue_count;                       /* Number of messages in queue */
+    wait_queue_t  wq;                           /* Blocking wait queue */
 } ipc_endpoint_t;
 
 #define IPC_ENDPOINT_CLOSED 0x01

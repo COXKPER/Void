@@ -39,6 +39,7 @@ typedef struct process process_t;
 #define SYS_brk                 12    /* Linux x86_64 brk(2)            */
 #define SYS_ioctl               16    /* Linux x86_64 ioctl(2) (TTY only) */
 #define SYS_sched_yield          24
+#define SYS_nanosleep            35    /* Linux x86_64 nanosleep(2)      */
 #define SYS_getpid               39
 #define SYS_time                201   /* Unix seconds from the CMOS RTC */
 #define SYS_exit                 60
@@ -49,6 +50,7 @@ typedef struct process process_t;
 #define SYS_ipc_recv             64
 #define SYS_ipc_close            65
 #define SYS_fork                 67   /* no Linux index; Void slot      */
+#define SYS_fcntl                72   /* Linux x86_64 fcntl(2)          */
 #define SYS_getcwd               79   /* Linux x86_64 getcwd(2)         */
 #define SYS_chdir                80
 #define SYS_readdir              89   /* Void-native (no Linux dirent)  */
@@ -61,13 +63,25 @@ typedef struct process process_t;
 #define SYS_fs_info             516   /* Read-only VFS/initrd summary */
 #define VOID_ABI_VERSION        1
 
+/* ── fcntl commands ─────────────────────────────────────────────────── */
+#define F_GETFL 3
+#define F_SETFL 4
+
+/* ── struct timespec ─────────────────────────────────────────────────── */
+struct timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
 /* ── errno values (negated on return, POSIX names) ───────────────────── */
 #define VE_PERM     1    /* EPERM  */
 #define VE_NOENT    2    /* ENOENT */
-#define VE_NOEXEC   8    /* ENOEXEC */
+#define VE_INTR     4    /* EINTR  */
 #define VE_IO       5    /* EIO    */
+#define VE_NOEXEC   8    /* ENOEXEC */
 #define VE_BADF     9    /* EBADF  */
 #define VE_CHILD   10    /* ECHILD */
+#define VE_AGAIN   11    /* EAGAIN */
 #define VE_NOMEM   12    /* ENOMEM */
 #define VE_FAULT   14    /* EFAULT */
 #define VE_INVAL   22    /* EINVAL */
@@ -100,6 +114,8 @@ void syscall_set_kernel_stack(uint64_t rsp);
  * (differs from the input frame when the call caused a context switch). */
 isr_frame_t *syscall_dispatch(isr_frame_t *frame);
 
+int64_t sys_nanosleep(process_t *p, const struct timespec *req, struct timespec *rem);
+
 /* ── User pointer validation and copy (shared by syscalls) ────────── */
 bool user_range_ok(struct process *p, uint64_t base, uint64_t len, bool need_write);
 bool copy_from_user(struct process *p, void *dst, uint64_t usrc, uint64_t len);
@@ -110,7 +126,7 @@ int32_t sys_ipc_endpoint_create(void);
 int32_t sys_ipc_send(int32_t dest_handle, uint32_t tag,
                      const void *data, uint32_t data_len);
 int32_t sys_ipc_recv(int32_t handle, uint32_t *tag_out,
-                     void *data_out, uint32_t max_len);
+                     void *data_out, uint32_t max_len, uint32_t flags);
 int32_t sys_ipc_close(int32_t handle);
 int32_t sys_ipc_connect(int32_t target_pid, uint32_t serv_endpoint_id);
 

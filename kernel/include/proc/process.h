@@ -45,6 +45,7 @@ typedef struct {
     fd_type_t   type;
     void       *object;  /* NULL for FD_SERIAL */
     uint64_t    offset;
+    uint32_t    flags;   /* O_NONBLOCK, etc. */
 } fd_entry_t;
 
 /* sys_read on a VFS fd uses a small staging buffer */

@@ -66,9 +66,11 @@ int main(void) {
     long w2 = sys_write(2, "[TTY] tty stderr write\n", 24);
     check("tty stderr write", w2, w2 == 24);
 
-    /* 3: non-blocking read — nothing typed, must return 0 immediately. */
+    /* 3: non-blocking read — nothing typed, must return 0 immediately with O_NONBLOCK. */
+    sys_fcntl(0, F_SETFL, O_NONBLOCK);
     char buf[64];
     long r0 = sys_read(0, buf, sizeof(buf));
+    sys_fcntl(0, F_SETFL, 0);
     check("tty read empty nonblock", r0, r0 == 0);
 
     /* 4: echo toggle surface. */

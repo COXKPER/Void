@@ -318,6 +318,7 @@ static void vfs_build_tree(void) {
         "oneshot /boot/dynamic_test.elf\n"
         "oneshot /boot/cpurend_test.elf\n"
         "oneshot /boot/sig_test.elf\n"
+        "oneshot /boot/wq_test.elf\n"
         "respawn /boot/simshell.elf\n";
     vfs_node_t *test_conf = new_node(VFS_REG, "test.conf", test_conf_data,
                                      sizeof(test_conf_data) - 1);
@@ -430,6 +431,7 @@ int64_t sys_vfs_open(process_t *p, uint64_t upath, int flags) {
             p->fds[fd].type   = FD_VFS;
             p->fds[fd].object = f;
             p->fds[fd].offset = 0;
+            p->fds[fd].flags  = (uint32_t)flags;
             return (int64_t)fd;
         }
     }
@@ -449,7 +451,7 @@ int64_t sys_vfs_read(process_t *p, int fd, uint64_t ubuf, uint64_t count) {
         if (f->node->special == SPECIAL_POWER) return -VE_ACCES;
         if (f->node->special == SPECIAL_TTY) {
             uint8_t staging[VFS_STAGING_SIZE];
-            int r=tty_read((uint64_t)(uintptr_t)staging,count>sizeof(staging)?sizeof(staging):count);
+            int r=tty_read((uint64_t)(uintptr_t)staging,count>sizeof(staging)?sizeof(staging):count, p->fds[fd].flags);
             if(r<0)return r;
             if(r && !copy_to_user(p,ubuf,staging,(uint64_t)r))return -VE_FAULT;
             return r;

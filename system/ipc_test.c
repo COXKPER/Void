@@ -92,8 +92,8 @@ int main(void) {
     int fifo_c = (rc == 2 && tag == 3);
     check("fifo order", 10, ra, "2", fifo_a && fifo_b && fifo_c);
 
-    /* Test 6: Empty recv (poll returns 0) */
-    long empty = ipc_recv((int)h, &tag, rbuf, 8);
+    /* Test 6: Empty recv (poll returns 0 via IPC_NOWAIT) */
+    long empty = ipc_recv_flags((int)h, &tag, rbuf, 8, IPC_NOWAIT);
     check("empty recv", 10, empty, "0", empty == 0);
 
     /* Test 7: Invalid user pointer → -EFAULT (-14).  Send from a NULL data

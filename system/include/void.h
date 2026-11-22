@@ -23,6 +23,7 @@
 #define SYS_munmap      11
 #define SYS_brk         12
 #define SYS_sched_yield 24
+#define SYS_nanosleep   35
 #define SYS_getpid      39
 #define SYS_time       201
 #define SYS_poweroff 518
@@ -32,6 +33,7 @@
 #define SYS_exit        60
 #define SYS_wait4       61
 #define SYS_fork        67      /* Void slot (no Linux index)          */
+#define SYS_fcntl       72      /* Linux x86_64 fcntl(2)               */
 #define SYS_getcwd      79
 #define SYS_chdir       80
 #define SYS_readdir     89
@@ -45,6 +47,17 @@
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR   2
+#define O_NONBLOCK 0x800
+
+/* ── fcntl commands ─────────────────────────────────────────────────── */
+#define F_GETFL 3
+#define F_SETFL 4
+
+/* ── struct timespec ─────────────────────────────────────────────────── */
+struct timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
 
 /* ── mmap(2) prot/flags (Linux x86_64 values) ───────────────────────── */
 #define PROT_NONE  0
@@ -141,6 +154,14 @@ static inline long sys_fs_info(void_fs_info_t *out) {
 
 static inline long sys_read(int fd, void *buf, size_t count) {
     return syscall3(SYS_read, fd, (long)buf, count);
+}
+
+static inline long sys_nanosleep(const struct timespec *req, struct timespec *rem) {
+    return syscall2(SYS_nanosleep, (long)req, (long)rem);
+}
+
+static inline long sys_fcntl(int fd, int cmd, long arg) {
+    return syscall3(SYS_fcntl, fd, cmd, arg);
 }
 
 static inline long sys_write(int fd, const void *buf, size_t count) {

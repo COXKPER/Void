@@ -25,7 +25,11 @@ void tty_init(void);
 /* tty_read — drain staged input.  `buf` is a kernel staging buffer the
  * caller copies from into user space.  Returns bytes (0 = nothing ready)
  * or -errno. */
-int tty_read(uint64_t buf, uint64_t n);
+int tty_read(uint64_t buf, uint64_t n, uint32_t flags);
+
+/* tty_poll — pump UART and keyboard into line discipline and wake waiters */
+void tty_poll(void);
+bool tty_has_waiters(void);
 
 /* tty_write — write n bytes to the console.  Returns bytes or -errno. */
 int tty_write(const char *buf, uint64_t n);

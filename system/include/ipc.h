@@ -14,6 +14,7 @@
 #define IPC_SYS_RECV             64
 #define IPC_SYS_CLOSE            65
 #define IPC_SYS_CONNECT          66        /* data-plane half of discovery */
+#define IPC_NOWAIT               0x01
 
 /* Syscall wrappers */
 
@@ -37,15 +38,20 @@ static inline long ipc_send(int handle, uint32_t tag, const void *data, uint32_t
     return ret;
 }
 
-static inline long ipc_recv(int handle, uint32_t *tag, void *data, uint32_t len) {
+static inline long ipc_recv_flags(int handle, uint32_t *tag, void *data, uint32_t len, uint32_t flags) {
     long ret;
     register uint64_t r10 __asm__("r10") = (uint64_t)len;
+    register uint64_t r8  __asm__("r8")  = (uint64_t)flags;
     __asm__ volatile ("syscall"
                      : "=a"(ret)
                      : "a"(IPC_SYS_RECV), "D"((long)handle), "S"((long)tag),
-                       "d"((long)data), "r"(r10)
+                       "d"((long)data), "r"(r10), "r"(r8)
                      : "rcx", "r11", "memory");
     return ret;
+}
+
+static inline long ipc_recv(int handle, uint32_t *tag, void *data, uint32_t len) {
+    return ipc_recv_flags(handle, tag, data, len, 0);
 }
 
 static inline long ipc_close(int handle) {

@@ -51,6 +51,10 @@ int32_t ipc_endpoint_register(ipc_endpoint_t *ep, pid_t_v owner_pid, uint32_t en
  * ponytail: registry_count is a high-water mark; slots are reused via the
  * NULL scan in ipc_endpoint_register. */
 static void endpoint_release(ipc_endpoint_registry_entry_t *e) {
+    if (e->endpoint) {
+        e->endpoint->flags |= IPC_ENDPOINT_CLOSED;
+        wq_wake_all(&e->endpoint->wq);
+    }
     kfree(e->endpoint);
     e->endpoint = NULL;
 }
@@ -160,6 +164,7 @@ int32_t sys_ipc_endpoint_create(void) {
     ep->queue_head = 0;
     ep->queue_tail = 0;
     ep->queue_count = 0;
+    wq_init(&ep->wq);
 
     /* Register in global registry */
     if (ipc_endpoint_register(ep, ep->owner_pid, ep->endpoint_id) < 0) {
@@ -230,11 +235,15 @@ int32_t sys_ipc_send(int32_t dest_handle, uint32_t tag,
     }
 
     /* Enqueue message */
-    return ipc_queue_enqueue(dest_ep, &msg);
+    int32_t ret = ipc_queue_enqueue(dest_ep, &msg);
+    if (ret == 0) {
+        wq_wake_one(&dest_ep->wq);
+    }
+    return ret;
 }
 
 int32_t sys_ipc_recv(int32_t handle, uint32_t *tag_out,
-                     void *data_out, uint32_t max_len) {
+                     void *data_out, uint32_t max_len, uint32_t flags) {
     process_t *p = process_current();
     if (!p) return -VE_PERM;
 
@@ -261,14 +270,35 @@ int32_t sys_ipc_recv(int32_t handle, uint32_t *tag_out,
         handle_entry->target_endpoint_id
     );
 
-    if (!ep) {
+    if (!ep || (ep->flags & IPC_ENDPOINT_CLOSED)) {
         return -VE_BADF;
+    }
+
+    /* Wait for message if queue is empty */
+    while (ep->queue_count == 0) {
+        if (flags & IPC_NOWAIT) {
+            return 0;  /* no message available (poll semantics) */
+        }
+        if (ep->flags & IPC_ENDPOINT_CLOSED) {
+            return -VE_BADF;
+        }
+        int wq_ret = wq_sleep(&ep->wq);
+        if (wq_ret == -VE_INTR) {
+            return -VE_INTR;
+        }
+        ep = ipc_endpoint_lookup(
+            handle_entry->target_pid,
+            handle_entry->target_endpoint_id
+        );
+        if (!ep || (ep->flags & IPC_ENDPOINT_CLOSED)) {
+            return -VE_BADF;
+        }
     }
 
     /* Try to dequeue a message */
     ipc_message_t msg;
     if (ipc_queue_dequeue(ep, &msg) < 0) {
-        return 0;  /* no message available (poll semantics) */
+        return 0;  /* no message available */
     }
 
     /* Copy tag if provided */
@@ -367,6 +397,7 @@ int32_t sys_ipc_close(int32_t handle) {
     if (ep && ep->owner_pid == p->pid) {
         /* We own this endpoint, mark it closed */
         ep->flags |= IPC_ENDPOINT_CLOSED;
+        wq_wake_all(&ep->wq);
 
         /* Drop any service name that pointed at it; a closed endpoint must
          * never stay discoverable by name. */

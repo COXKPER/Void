@@ -32,6 +32,7 @@
 #include <ipc/ipc.h>
 #include <ipc/ipc_internal.h>
 #include <proc/process.h>
+#include <dev/serial.h>
 #include <void/boot.h>
 
 /* ── registry entry ────────────────────────────────────────────────────────
