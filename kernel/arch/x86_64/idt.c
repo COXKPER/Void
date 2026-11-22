@@ -9,6 +9,7 @@
 #include <arch/x86_64/idt.h>
 #include <arch/x86_64/gdt.h>
 #include <proc/process.h>
+#include <mm/vmm.h>
 #include <dev/lapic.h>
 #include <dev/serial.h>
 #include <void/signal.h>
@@ -106,6 +107,11 @@ isr_frame_t *isr_dispatch(isr_frame_t *frame) {
 
     if (from_user) {
         process_t *p = process_current();
+        if (vec == 14 && (frame->error_code & 2) && cr2 < 0x0000800000000000ULL) {
+            if (vmm_handle_cow(p, cr2)) {
+                return frame;
+            }
+        }
         int sig = (vec == 0 || vec == 16 || vec == 19) ? SIGFPE :
                   (vec == 1 || vec == 3) ? SIGTRAP :
                   (vec == 6) ? SIGILL :

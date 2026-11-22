@@ -21,6 +21,12 @@ uint64_t pmm_alloc_frame(void);
 /* Free a previously allocated physical frame. */
 void pmm_free_frame(uint64_t phys_addr);
 
+/* Increment reference count of a physical frame (COW sharing). */
+void pmm_retain_frame(uint64_t phys_addr);
+
+/* Get current reference count of a physical frame. */
+uint16_t pmm_get_ref(uint64_t phys_addr);
+
 /* Return count of free frames. */
 uint64_t pmm_free_count(void);
 

@@ -8,11 +8,13 @@
 #include <dev/serial.h>
 
 /* ── bitmap state ────────────────────────────────────────────────────── */
-static uint8_t *bitmap;         /* virtual address (HHDM-mapped) */
-static uint64_t bitmap_size;    /* bytes */
-static uint64_t total_frames;   /* addressable frames covered by bitmap */
-static uint64_t managed_frames; /* page-aligned usable frames in boot map */
-static uint64_t free_frames;    /* currently allocatable */
+static uint8_t  *bitmap;         /* virtual address (HHDM-mapped) */
+static uint16_t *frame_refcount; /* virtual address (HHDM-mapped) */
+static uint64_t  bitmap_size;    /* bytes */
+static uint64_t  refcount_size;  /* bytes */
+static uint64_t  total_frames;   /* addressable frames covered by bitmap */
+static uint64_t  managed_frames; /* page-aligned usable frames in boot map */
+static uint64_t  free_frames;    /* currently allocatable */
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
 static inline void bit_set(uint64_t frame) {
@@ -32,9 +34,11 @@ static inline void *phys_to_virt(uint64_t phys) {
 
 /* ── pmm_init ────────────────────────────────────────────────────────── */
 void pmm_init(void) {
-    /* 1. Find the highest physical address to size the bitmap */
+    /* 1. Find the highest physical address of usable memory to size metadata */
     uint64_t highest_addr = 0;
     for (uint64_t i = 0; i < g_boot.mmap_count; i++) {
+        if (g_boot.mmap[i].type != BOOT_MEM_USABLE)
+            continue;
         uint64_t top = g_boot.mmap[i].base + g_boot.mmap[i].length;
         if (top > highest_addr)
             highest_addr = top;
@@ -42,30 +46,35 @@ void pmm_init(void) {
 
     total_frames = highest_addr / PAGE_SIZE;
     bitmap_size  = (total_frames + 7) / 8;
+    refcount_size = total_frames * sizeof(uint16_t);
+    uint64_t meta_size = bitmap_size + refcount_size;
 
-    /* 2. Find a usable region big enough to hold the bitmap */
-    uint64_t bitmap_phys = 0;
+    /* 2. Find a usable region big enough to hold the bitmap and refcount array */
+    uint64_t meta_phys = 0;
     for (uint64_t i = 0; i < g_boot.mmap_count; i++) {
         if (g_boot.mmap[i].type != BOOT_MEM_USABLE)
             continue;
-        if (g_boot.mmap[i].length >= bitmap_size) {
-            bitmap_phys = g_boot.mmap[i].base;
+        if (g_boot.mmap[i].length >= meta_size) {
+            meta_phys = g_boot.mmap[i].base;
             break;
         }
     }
 
-    if (bitmap_phys == 0) {
-        kprintf("[PMM] FATAL: no region large enough for bitmap (%u bytes)\n\r",
-                bitmap_size);
+    if (meta_phys == 0) {
+        kprintf("[PMM] FATAL: no region large enough for bitmap+refcount (%u bytes)\n\r",
+                meta_size);
         cpu_halt();
         __builtin_unreachable();
     }
 
-    bitmap = (uint8_t *)phys_to_virt(bitmap_phys);
+    bitmap = (uint8_t *)phys_to_virt(meta_phys);
+    frame_refcount = (uint16_t *)phys_to_virt(meta_phys + bitmap_size);
 
     /* 3. Mark ALL frames as used (1), then free only usable ones */
     for (uint64_t i = 0; i < bitmap_size; i++)
         bitmap[i] = 0xFF;
+    for (uint64_t i = 0; i < total_frames; i++)
+        frame_refcount[i] = 0;
     free_frames = 0;
 
     /* 4. Free frames in usable regions */
@@ -84,18 +93,20 @@ void pmm_init(void) {
             /* Boot maps may overlap; count each usable frame only once. */
             if (bit_test(f)) {
                 bit_clear(f);
+                frame_refcount[f] = 0;
                 managed_frames++;
                 free_frames++;
             }
         }
     }
 
-    /* 5. Reserve the bitmap's own frames */
-    uint64_t bm_start = bitmap_phys / PAGE_SIZE;
-    uint64_t bm_end   = (bitmap_phys + bitmap_size + PAGE_SIZE - 1) / PAGE_SIZE;
-    for (uint64_t f = bm_start; f < bm_end; f++) {
+    /* 5. Reserve the metadata's own frames */
+    uint64_t meta_start = meta_phys / PAGE_SIZE;
+    uint64_t meta_end   = (meta_phys + meta_size + PAGE_SIZE - 1) / PAGE_SIZE;
+    for (uint64_t f = meta_start; f < meta_end; f++) {
         if (!bit_test(f)) {
             bit_set(f);
+            frame_refcount[f] = 1;
             free_frames--;
         }
     }
@@ -103,12 +114,13 @@ void pmm_init(void) {
     /* 6. Reserve frame 0 (null-page guard) */
     if (total_frames > 0 && !bit_test(0)) {
         bit_set(0);
+        frame_refcount[0] = 1;
         free_frames--;
     }
 
     kprintf("[PMM] %u usable frames, %u free (%u KiB), bitmap at phys 0x%x\n\r",
             managed_frames, free_frames,
-            free_frames * PAGE_SIZE / 1024, bitmap_phys);
+            free_frames * PAGE_SIZE / 1024, meta_phys);
 }
 
 /* ── pmm_alloc_frame ─────────────────────────────────────────────────── */
@@ -123,6 +135,7 @@ uint64_t pmm_alloc_frame(void) {
                 return 0;
             if (!bit_test(frame)) {
                 bit_set(frame);
+                frame_refcount[frame] = 1;
                 free_frames--;
                 return frame * PAGE_SIZE;
             }
@@ -136,10 +149,32 @@ void pmm_free_frame(uint64_t phys_addr) {
     uint64_t frame = phys_addr / PAGE_SIZE;
     if (frame >= total_frames)
         return;
+    if (frame_refcount[frame] > 1) {
+        frame_refcount[frame]--;
+        return;
+    }
     if (bit_test(frame)) {
+        frame_refcount[frame] = 0;
         bit_clear(frame);
         free_frames++;
     }
+}
+
+/* ── pmm_retain_frame ────────────────────────────────────────────────── */
+void pmm_retain_frame(uint64_t phys_addr) {
+    uint64_t frame = phys_addr / PAGE_SIZE;
+    if (frame < total_frames) {
+        frame_refcount[frame]++;
+    }
+}
+
+/* ── pmm_get_ref ─────────────────────────────────────────────────────── */
+uint16_t pmm_get_ref(uint64_t phys_addr) {
+    uint64_t frame = phys_addr / PAGE_SIZE;
+    if (frame < total_frames) {
+        return frame_refcount[frame];
+    }
+    return 0;
 }
 
 /* ── stats ───────────────────────────────────────────────────────────── */

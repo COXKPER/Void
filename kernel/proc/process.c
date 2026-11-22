@@ -548,36 +548,47 @@ isr_frame_t *process_fork_current(isr_frame_t *frame) {
         return frame;
     }
 
-    /* ── eager page copy ─────────────────────────────────────────────── */
+    /* ── COW page sharing ─────────────────────────────────────────────── */
     for (uint32_t i = 0; i < p->umap_count; i++) {
         uint64_t virt = p->umap[i].virt;
         uint64_t phys = p->umap[i].phys;
 
-        /* The flags a fork must replicate are read from the *parent's* PTE,
-         * not from any stored intent: PRESENT/USER are implied, but WRITE and
-         * NX must survive the copy so the child honours read-only and
-         * no-execute the same way. */
         uint64_t pte = vmm_get_pte((uint64_t *)p->cr3, virt);
         uint64_t flags = 0;
-        if (pte & VMM_WRITE) flags |= VMM_WRITE;
-        if (pte & VMM_NX)    flags |= VMM_NX;
+        if (pte & VMM_NX) flags |= VMM_NX;
 
-        /* New frame, zeroed by the allocator; copy the data in through the
-         * HHDM so we never touch the user VA directly. */
-        uint64_t cphys = pmm_alloc_frame();
-        if (!cphys) { process_destroy(c); if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM; return frame; }
+        if ((pte & VMM_WRITE) || (pte & VMM_COW)) {
+            /* Writable or existing COW: share as COW in both parent and child */
+            pmm_retain_frame(phys);
 
-        uint8_t *src = (uint8_t *)(phys  + g_boot.hhdm_offset);
-        uint8_t *dst = (uint8_t *)(cphys + g_boot.hhdm_offset);
-        for (uint64_t b = 0; b < PAGE_SIZE; b++) dst[b] = src[b];
+            /* Mark parent's PTE as read-only + COW */
+            uint64_t *parent_pte_ptr = vmm_get_pte_ptr((uint64_t *)p->cr3, virt);
+            if (parent_pte_ptr) {
+                *parent_pte_ptr = (*parent_pte_ptr & ~VMM_WRITE) | VMM_COW;
+            }
 
-        if (process_map_user(c, virt, cphys, flags) != VOID_OK) {
-            pmm_free_frame(cphys);
-            process_destroy(c);
-            if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM;
-            return frame;
+            /* Map in child as read-only + COW */
+            flags |= VMM_COW;
+            if (process_map_user(c, virt, phys, flags) != VOID_OK) {
+                pmm_free_frame(phys);
+                process_destroy(c);
+                if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM;
+                return frame;
+            }
+        } else {
+            /* Read-only page (e.g. .text, .rodata): share read-only */
+            pmm_retain_frame(phys);
+            if (process_map_user(c, virt, phys, flags) != VOID_OK) {
+                pmm_free_frame(phys);
+                process_destroy(c);
+                if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM;
+                return frame;
+            }
         }
     }
+
+    /* Reload parent CR3 to flush TLB so parent's COW restrictions take effect */
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(p->cr3) : "memory");
 
     /* ── heap identity: the child inherits the parent's break.  The eager
      * copy above already duplicated every heap page; this hands the child

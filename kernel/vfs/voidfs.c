@@ -319,6 +319,7 @@ static void vfs_build_tree(void) {
         "oneshot /boot/cpurend_test.elf\n"
         "oneshot /boot/sig_test.elf\n"
         "oneshot /boot/wq_test.elf\n"
+        "oneshot /boot/cow_test.elf\n"
         "respawn /boot/simshell.elf\n";
     vfs_node_t *test_conf = new_node(VFS_REG, "test.conf", test_conf_data,
                                      sizeof(test_conf_data) - 1);

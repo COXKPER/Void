@@ -215,7 +215,13 @@ bool user_range_ok(process_t *p, uint64_t base, uint64_t len, bool need_write) {
         uint64_t pte = vmm_get_pte((uint64_t *)p->cr3, v);
         if (!(pte & VMM_PRESENT)) return false;
         if (!(pte & VMM_USER))    return false;
-        if (need_write && !(pte & VMM_WRITE)) return false;
+        if (need_write && !(pte & VMM_WRITE)) {
+            if (pte & VMM_COW) {
+                if (!vmm_handle_cow(p, v)) return false;
+            } else {
+                return false;
+            }
+        }
     }
     return true;
 }

@@ -17,6 +17,7 @@
 #define VMM_DIRTY     (1ULL << 6)
 #define VMM_HUGE      (1ULL << 7)   /* 2 MiB page (PD level) */
 #define VMM_GLOBAL    (1ULL << 8)
+#define VMM_COW       (1ULL << 9)   /* Copy-on-write bit (avail to system) */
 #define VMM_NX        (1ULL << 63)
 
 /* Common flag combos */
@@ -47,6 +48,13 @@ uint64_t vmm_virt_to_phys(uint64_t *pml4_phys, uint64_t virt);
  * Callers use this to inspect PRESENT/USER/WRITE before trusting an
  * address that came from Ring 3. */
 uint64_t vmm_get_pte(uint64_t *pml4_phys, uint64_t virt);
+
+/* Return pointer to raw leaf PTE entry in page table, or NULL if unmapped. */
+uint64_t *vmm_get_pte_ptr(uint64_t *pml4_phys, uint64_t virt);
+
+struct process;
+/* Handle write fault on a COW page: duplicate frame if shared, make writable. */
+bool vmm_handle_cow(struct process *p, uint64_t fault_va);
 
 /* Get the current CR3 (physical address of active PML4). */
 uint64_t vmm_get_cr3(void);

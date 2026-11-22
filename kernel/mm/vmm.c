@@ -4,6 +4,7 @@
  */
 #include <mm/vmm.h>
 #include <mm/pmm.h>
+#include <proc/process.h>
 #include <void/boot.h>
 #include <dev/serial.h>
 
@@ -137,6 +138,76 @@ uint64_t vmm_get_pte(uint64_t *pml4_phys, uint64_t virt) {
 
     uint64_t *pt = phys_to_virt(pde & PHYS_MASK);
     return pt[PT_IDX(virt)];
+}
+
+/* ── vmm_get_pte_ptr ─────────────────────────────────────────────────── */
+uint64_t *vmm_get_pte_ptr(uint64_t *pml4_phys, uint64_t virt) {
+    uint64_t *pml4 = phys_to_virt((uint64_t)pml4_phys);
+
+    uint64_t pml4e = pml4[PML4_IDX(virt)];
+    if (!(pml4e & VMM_PRESENT)) return NULL;
+
+    uint64_t *pdpt = phys_to_virt(pml4e & PHYS_MASK);
+    uint64_t pdpte = pdpt[PDPT_IDX(virt)];
+    if (!(pdpte & VMM_PRESENT)) return NULL;
+    if (pdpte & VMM_HUGE) return &pdpt[PDPT_IDX(virt)];
+
+    uint64_t *pd = phys_to_virt(pdpte & PHYS_MASK);
+    uint64_t pde = pd[PD_IDX(virt)];
+    if (!(pde & VMM_PRESENT)) return NULL;
+    if (pde & VMM_HUGE) return &pd[PD_IDX(virt)];
+
+    uint64_t *pt = phys_to_virt(pde & PHYS_MASK);
+    return &pt[PT_IDX(virt)];
+}
+
+/* ── vmm_handle_cow ──────────────────────────────────────────────────── */
+bool vmm_handle_cow(struct process *p, uint64_t fault_va) {
+    if (!p || !p->cr3) return false;
+    uint64_t va = fault_va & ~(PAGE_SIZE - 1);
+    if (va >= 0x0000800000000000ULL) return false;
+
+    uint64_t *pte_ptr = vmm_get_pte_ptr((uint64_t *)p->cr3, va);
+    if (!pte_ptr) return false;
+
+    uint64_t pte = *pte_ptr;
+    if (!(pte & VMM_PRESENT)) return false;
+    if (!(pte & VMM_COW)) return false;
+
+    uint64_t old_phys = pte & PHYS_MASK;
+    uint16_t ref = pmm_get_ref(old_phys);
+
+    if (ref > 1) {
+        /* Multiple references: duplicate frame */
+        uint64_t new_phys = pmm_alloc_frame();
+        if (!new_phys) return false;
+
+        const uint8_t *src = (const uint8_t *)(old_phys + g_boot.hhdm_offset);
+        uint8_t *dst = (uint8_t *)(new_phys + g_boot.hhdm_offset);
+        for (uint64_t i = 0; i < PAGE_SIZE; i++) {
+            dst[i] = src[i];
+        }
+
+        uint64_t new_flags = (pte & ~PHYS_MASK & ~VMM_COW) | VMM_WRITE | VMM_PRESENT | VMM_USER;
+        *pte_ptr = (new_phys & PHYS_MASK) | new_flags;
+        __asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+
+        pmm_free_frame(old_phys);
+
+        for (uint32_t i = 0; i < p->umap_count; i++) {
+            if (p->umap[i].virt == va) {
+                p->umap[i].phys = new_phys;
+                break;
+            }
+        }
+    } else {
+        /* Sole owner: promote in-place to writable */
+        uint64_t new_flags = (pte & ~VMM_COW) | VMM_WRITE | VMM_PRESENT | VMM_USER;
+        *pte_ptr = (old_phys & PHYS_MASK) | new_flags;
+        __asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+    }
+
+    return true;
 }
 
 /* ── CR3 helpers ─────────────────────────────────────────────────────── */
