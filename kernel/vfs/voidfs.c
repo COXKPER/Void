@@ -166,15 +166,45 @@ static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, 
         return (int64_t)n;
     }
     if (f->vfs.kind != VFS_KIND_REG) return -VE_ISDIR;
+    if (f->special == SPECIAL_BLOCK) {
+        uint64_t total = virtio_blk_sector_count() * 512;
+        if (pos >= total) return 0;
+        if (n > total - pos) n = total - pos;
+        uint64_t first = pos / 512, sectors = (pos % 512 + n + 511) / 512;
+        if (sectors > UINT32_MAX) return -VE_INVAL;
+        uint8_t *tmp = kmalloc(sectors * 512);
+        if (!tmp) return -VE_NOMEM;
+        int e = virtio_blk_read_blocks(first, (uint32_t)sectors, tmp);
+        if (!e) for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = tmp[pos % 512 + i];
+        kfree(tmp);
+        return e ? e : (int64_t)n;
+    }
     if (pos >= f->vfs.size) return 0;
     if (n > f->vfs.size - pos) n = f->vfs.size - pos;
     for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = (uint8_t)f->data[pos + i];
     return (int64_t)n;
 }
-static void *voidfs_open(void *fs,vfs_node_t *node,int flags){(void)fs;voidfs_node_t *n=node?(voidfs_node_t *)node->private_data:NULL;if(!n||n->special!=SPECIAL_BLOCK)return NULL;(void)flags;return dev_open("vda");}
-static int voidfs_close(void *fs,vfs_node_t *node,void *handle){(void)fs;(void)node;return handle?dev_close(handle):-VE_BADF;}
-static int64_t voidfs_read_file(void *fs,vfs_node_t *node,void *handle,uint64_t pos,void *buf,uint64_t count){(void)fs;voidfs_node_t *n=node?(voidfs_node_t *)node->private_data:NULL;if(!n||n->special!=SPECIAL_BLOCK||!handle)return -VE_BADF;uint64_t total=virtio_blk_sector_count()*512;if(pos>=total)return 0;if(count>total-pos)count=total-pos;uint64_t first=pos/512,last=(pos+count+511)/512,sectors=last-first;if(sectors>UINT32_MAX)return -VE_INVAL;uint8_t *tmp=kmalloc(sectors*512);if(!tmp)return -VE_NOMEM;int e=virtio_blk_read_blocks(first,(uint32_t)sectors,tmp);if(!e)for(uint64_t i=0;i<count;i++)((uint8_t *)buf)[i]=tmp[pos%512+i];kfree(tmp);return e?e:(int64_t)count;}
-static int64_t voidfs_write_file(void *fs,vfs_node_t *node,void *handle,uint64_t pos,const void *buf,uint64_t count){(void)fs;voidfs_node_t *n=node?(voidfs_node_t *)node->private_data:NULL;if(!n||n->special!=SPECIAL_BLOCK||!handle)return -VE_BADF;uint64_t total=virtio_blk_sector_count()*512;if(pos>total||count>total-pos)return -VE_INVAL;if(!count)return 0;uint64_t first=pos/512,last=(pos+count+511)/512,sectors=last-first;if(sectors>UINT32_MAX)return -VE_INVAL;uint8_t *tmp=kmalloc(sectors*512);if(!tmp)return -VE_NOMEM;int e=virtio_blk_read_blocks(first,(uint32_t)sectors,tmp);if(!e){for(uint64_t i=0;i<count;i++)tmp[pos%512+i]=((const uint8_t *)buf)[i];e=virtio_blk_write_blocks(first,(uint32_t)sectors,tmp);}kfree(tmp);return e?e:(int64_t)count;}
+static void *voidfs_open(void *fs,vfs_node_t *node,int flags){(void)fs;(void)node;(void)flags;return node;}
+static int voidfs_close(void *fs,vfs_node_t *node,void *handle){(void)fs;(void)node;(void)handle;return 0;}
+static int64_t voidfs_write(void *fs, vfs_node_t *node, uint64_t pos, const void *buf, uint64_t n) {
+    (void)fs; voidfs_node_t *f = node ? node->private_data : NULL;
+    if (!f || f->special != SPECIAL_BLOCK) return -VE_ACCES;
+    uint64_t total = virtio_blk_sector_count() * 512;
+    if (!n) return 0;
+    if (pos > total || n > total - pos) return -VE_INVAL;
+    uint64_t first = pos / 512, sectors = (pos % 512 + n + 511) / 512;
+    if (sectors > UINT32_MAX) return -VE_INVAL;
+    uint8_t *tmp = kmalloc(sectors * 512);
+    if (!tmp) return -VE_NOMEM;
+    int e = virtio_blk_read_blocks(first, (uint32_t)sectors, tmp);
+    if (!e) {
+        for (uint64_t i = 0; i < n; i++) tmp[pos % 512 + i] = ((const uint8_t *)buf)[i];
+        e = virtio_blk_write_blocks(first, (uint32_t)sectors, tmp);
+    }
+    kfree(tmp);
+    return e ? e : (int64_t)n;
+}
+
 static int64_t voidfs_readdir(void *fs, vfs_node_t *node, uint64_t index, char *name, uint64_t cap, vfs_node_t **out) {
     (void)fs; voidfs_node_t *d = node ? node->private_data : NULL; if (!d || d->vfs.kind != VFS_KIND_DIR) return -VE_NOTDIR;
     uint64_t i = 0;
@@ -194,14 +224,14 @@ static const void *voidfs_map_data(void *fs, vfs_node_t *node, uint64_t *size) {
     return f->data;
 }
 static int voidfs_truncate(void *fs, vfs_node_t *node, uint64_t size) { (void)fs; (void)node; (void)size; return -VE_ACCES; }
-const vfs_ops_t voidfs_vfs_ops = { .lookup=voidfs_lookup, .read=voidfs_read, .readdir=voidfs_readdir, .map_data=voidfs_map_data, .truncate=voidfs_truncate,.open=voidfs_open,.close=voidfs_close,.read_file=voidfs_read_file,.write_file=voidfs_write_file };
+const vfs_ops_t voidfs_vfs_ops = { .lookup=voidfs_lookup, .read=voidfs_read, .write=voidfs_write, .readdir=voidfs_readdir, .map_data=voidfs_map_data, .truncate=voidfs_truncate,.open=voidfs_open,.close=voidfs_close };
 
 void voidfs_init(void) {
     g_root = NULL; g_initrd_mounted = false; g_initrd_bytes = 0;
     kprintf("[VFS] voidfs init\n\r");
     voidfs_node_t *root = new_node(VFS_KIND_DIR, "", NULL, 0); if (!root) { kprintf("[VFS] FATAL: root alloc failed\n\r"); return; } g_root = root;
-    voidfs_node_t *dev = new_node(VFS_KIND_DIR, "dev", NULL, 0), *proc = new_node(VFS_KIND_DIR, "proc", NULL, 0), *sys = new_node(VFS_KIND_DIR, "sys", NULL, 0), *power = new_node(VFS_KIND_DIR, "power", NULL, 0), *etc = new_node(VFS_KIND_DIR, "etc", NULL, 0);
-    if (!dev || !proc || !sys || !power || !etc || tree_add(root, dev) || tree_add(root, proc) || tree_add(root, sys) || tree_add(sys, power) || tree_add(root, etc)) { kprintf("[VFS] FATAL: tree init failed\n\r"); return; }
+    voidfs_node_t *dev = new_node(VFS_KIND_DIR, "dev", NULL, 0), *proc = new_node(VFS_KIND_DIR, "proc", NULL, 0), *sys = new_node(VFS_KIND_DIR, "sys", NULL, 0), *power = new_node(VFS_KIND_DIR, "power", NULL, 0), *etc = new_node(VFS_KIND_DIR, "etc", NULL, 0), *mnt = new_node(VFS_KIND_DIR, "mnt", NULL, 0);
+    if (!dev || !proc || !sys || !power || !etc || !mnt || tree_add(root, dev) || tree_add(root, proc) || tree_add(root, sys) || tree_add(sys, power) || tree_add(root, etc) || tree_add(root, mnt)) { kprintf("[VFS] FATAL: tree init failed\n\r"); return; }
 #define NODE(parent, kind, name, data, size) do { voidfs_node_t *n = new_node(kind,name,data,size); if (!n || tree_add(parent,n)) { kprintf("[VFS] FATAL: node init failed\n\r"); return; } } while (0)
 #define SPECIAL(parent,name,sp) do { voidfs_node_t *n=new_node(VFS_KIND_SPECIAL,name,NULL,0); if(!n){kprintf("[VFS] FATAL: special init failed\n\r");return;} n->special=sp; if(tree_add(parent,n)){kprintf("[VFS] FATAL: special init failed\n\r");return;} } while (0)
     SPECIAL(dev,"null",SPECIAL_NULL); SPECIAL(dev,"zero",SPECIAL_ZERO); SPECIAL(dev,"tty",SPECIAL_TTY); SPECIAL(dev,"kbd",SPECIAL_KBD); SPECIAL(dev,"fb0",SPECIAL_FB);

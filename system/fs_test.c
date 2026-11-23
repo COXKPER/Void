@@ -64,6 +64,28 @@ int main(void){
     check("/proc/mounts visible",n>0);if(fd>=0)sys_close((int)fd);
     check("/proc/mounts reports tmpfs",buf[0]=='v');
 
+    /* BeFS on a real virtio-blk disk, exercised through the syscall layer. */
+    int saw_befs=0;
+    for(long i=0;i<mc;i++)if(same(mi[i].path,"/mnt/befs"))saw_befs=1;
+    check("befs mounted at /mnt/befs",saw_befs);
+    if(saw_befs){
+        fd=sys_open("/mnt/befs/user.txt",O_CREAT|O_RDWR|O_TRUNC);
+        check("befs create",fd>=3);
+        if(fd>=0){check("befs write",sys_write((int)fd,"disk",4)==4);sys_close((int)fd);}
+        fd=sys_open("/mnt/befs/user.txt",O_RDONLY);
+        memset(buf,0,sizeof(buf));n=fd>=0?sys_read((int)fd,buf,4):-1;
+        check("befs read back",n==4&&same(buf,"disk"));
+        if(fd>=0)sys_close((int)fd);
+        check("befs sync",sys_sync()==0);
+        check("befs unlink",sys_unlink("/mnt/befs/user.txt")==0);
+        check("befs unlink gone",sys_open("/mnt/befs/user.txt",O_RDONLY)==-VE_NOENT);
+        /* The kernel self-test leaves its boot counter on the volume. */
+        fd=sys_open("/mnt/befs/selftest.log",O_RDONLY);
+        memset(buf,0,sizeof(buf));n=fd>=0?sys_read((int)fd,buf,3):-1;
+        check("befs persists across mounts",n>0&&buf[0]>='1'&&buf[0]<='9');
+        if(fd>=0)sys_close((int)fd);
+    }
+
     char line[64];unsigned long k=0;const char *head="[FS] Done: ";while(*head)line[k++]=*head++;line[k++]=(char)('0'+fails);const char *tail=" fail(s)\n";while(*tail)line[k++]=*tail++;sys_write(1,line,k);
     return fails?1:0;
 }

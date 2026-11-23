@@ -54,8 +54,17 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc test-blk iso userland system initrd test-initrd
+.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc test-blk test-befs iso userland system initrd test-initrd
 all: $(ISO)
+
+# ── BeFS test volume ────────────────────────────────────────────────────
+# 16 MiB raw image built by tools/mkbefs.py; the kernel mounts it read-write
+# at /mnt/befs and self-tests persistence across boots.
+build/befs_disk.img: tools/mkbefs.py
+	@mkdir -p $(dir $@)
+	python3 tools/mkbefs.py $@ --size-mb 16
+
+BEFS_DRIVE := -drive file=build/befs_disk.img,format=raw,if=none,id=befsdisk -device virtio-blk-pci,drive=befsdisk
 check-font:
 	python3 tools/gen_font.py
 system: $(UELF)
@@ -315,16 +324,16 @@ $(ISO): $(KERNEL) build/voidos.initrd
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		build/iso_root -o $@
 
-run: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -no-reboot -boot d
+run: $(ISO) build/befs_disk.img
+	qemu-system-x86_64 -M q35 -m 256M -cdrom $(ISO) -no-reboot -boot d $(BEFS_DRIVE)
 
-run-uefi: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -bios /usr/share/ovmf/OVMF.fd -cdrom $(ISO) -no-reboot -boot d
+run-uefi: $(ISO) build/befs_disk.img
+	qemu-system-x86_64 -M q35 -m 256M -bios /usr/share/ovmf/OVMF.fd -cdrom $(ISO) -no-reboot -boot d $(BEFS_DRIVE)
 
 # Screenshot the framebuffer over QEMU's monitor and require it to decode back
 # to the serial log: catches glyph/cursor bugs the compiler cannot see.
-check-fb: build/voidos-test.iso
-	python3 tools/check_fb.py --iso build/voidos-test.iso --wait 30
+check-fb: build/voidos-test.iso build/befs_disk.img
+	python3 tools/check_fb.py --iso build/voidos-test.iso --wait 30 --disk build/befs_disk.img
 
 test-rtc:
 	$(CC) -std=c2x -Wall -Wextra -Ikernel/include tools/test_rtc.c kernel/dev/rtc.c -o build/test_rtc
@@ -333,6 +342,8 @@ test-simshell: $(ISO)
 	python3 tools/test_simshell.py --iso $(ISO)
 test-blk: $(ISO)
 	python3 tools/test_blk.py --iso $(ISO)
+test-befs: $(ISO) build/befs_disk.img
+	python3 tools/test_befs.py --iso $(ISO) --disk build/befs_disk.img
 
 clean:
 	rm -rf build

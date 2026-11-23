@@ -34,13 +34,20 @@ def load_font():
     return glyphs
 
 
-def run_qemu(iso, wait):
+def run_qemu(iso, wait, disk):
     shot = tempfile.NamedTemporaryFile(suffix=".ppm", delete=False).name
     log = tempfile.NamedTemporaryFile(suffix=".log", delete=False).name
+    cmd = ["qemu-system-x86_64", "-M", "q35", "-m", "256M", "-cdrom", iso,
+           "-no-reboot", "-boot", "d", "-display", "none",
+           "-serial", "file:" + log, "-monitor", "stdio"]
+    # The test manifest includes fs_test, which asserts that /mnt/befs is
+    # mounted; attach the volume so the plain `make check-fb` boot is the
+    # same machine `make run` boots rather than a degraded one.
+    if disk and os.path.exists(disk):
+        cmd[1:1] = ["-drive", "file=%s,format=raw,if=none,id=befsdisk" % disk,
+                    "-device", "virtio-blk-pci,drive=befsdisk"]
     proc = subprocess.Popen(
-        ["qemu-system-x86_64", "-M", "q35", "-m", "256M", "-cdrom", iso,
-         "-no-reboot", "-boot", "d", "-display", "none",
-         "-serial", "file:" + log, "-monitor", "stdio"],
+        cmd,
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         text=True)
     try:
@@ -97,12 +104,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default="build/voidos.iso")
     ap.add_argument("--wait", type=int, default=20)
+    ap.add_argument("--disk", default="build/befs_disk.img")
     args = ap.parse_args()
     if not os.path.exists(args.iso):
         sys.exit("missing %s (run make iso first)" % args.iso)
 
     glyphs = load_font()
-    png_shot, log = run_qemu(args.iso, args.wait)
+    png_shot, log = run_qemu(args.iso, args.wait, args.disk)
 
     serial = open(log, encoding="utf8", errors="replace").read().replace("\r", "")
     if "[GOP] RAM backbuffer enabled" not in serial:

@@ -66,6 +66,8 @@ kernel/
 │   ├── serial.c       # COM1 UART driver + kprintf()
 │   ├── serial_drv.c   # device-layer wrapper: registers "serial" DEV_CHAR
 │   ├── device.c       # device registry + instance layer (Phase 11)
+│   ├── pci.c          # PCI mechanism #1 config scan + BAR decode (Step 2)
+│   ├── virtio_blk.c   # virtio-blk split virtqueue, /dev/vda (Step 2)
 │   └── lapic.c        # LAPIC timer + PIC disable + calibration
 ├── include/
 │   ├── arch/x86_64/   # Arch headers (gdt.h, idt.h)
@@ -97,7 +99,9 @@ kernel/
 ├── syscall/
 │   └── syscall.c      # MSR setup, user-pointer validation, syscall dispatcher
 ├── vfs/
-│   └── voidfs.c       # Kernel VFS: embedded readonly tree + fd-layer syscalls
+│   ├── voidfs.c       # Kernel VFS: embedded readonly tree + fd-layer syscalls
+│   ├── tmpfs.c        # Writable in-memory backend (/tmp, /var, /home)
+│   └── befs.c         # BeFS (BFS1) on /dev/vda: B+tree dirs, datastreams, bitmap
 ├── acpi/
 │   └── acpi.c         # Phase 14 Track B: RSDP→RSDT/XSDT walk + table list (Lux tables.c port)
 ├── dev/
@@ -143,7 +147,10 @@ scripts/
 
 tools/
 ├── compiler/          # deliberately tiny Lua-like subset → FASM ELF source
-└── mkinitrd.py        # validated input ELF → newc CPIO initrd
+├── mkinitrd.py        # validated input ELF → newc CPIO initrd
+├── mkbefs.py          # builds the BeFS test volume (superblock, inodes, B+tree)
+├── test_blk.py        # headless QEMU virtio-blk sector round-trip
+└── test_befs.py       # two boots on one BeFS image, asserts persistence
 
 limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 ```
@@ -339,6 +346,16 @@ limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 - ✅ Shared libc.so (`Makefile`, `system/libc/`): built position-independent `/lib/libc.so` with `-shared -soname libc.so --hash-style=sysv` from `mem-pic.o` and `malloc-pic.o`; packaged in production and test initrd archives.
 - ✅ Multi-DSO Dynamic Linker (`system/ld.so/rtld.c`, `system/ld.so/rtld.h`): userland dynamic linker (`ld-void.so`) extended with inline file syscalls (`open`, `read`, `lseek`, `mmap`, `close`); loads `DT_NEEDED` shared objects dynamically into user memory at 0x50000000+ via file-backed `sys_mmap`; parses `DT_HASH` for symbol table bounds; relocates DSO internals; resolves cross-DSO imports (`R_X86_64_JUMP_SLOT`, `R_X86_64_GLOB_DAT`, `R_X86_64_64`) across all loaded libraries.
 - ✅ Regression Suites (`system/mmap_test.c`, `system/multidso_test.c`): verified file-backed mmap read/private write isolation, MAP_SHARED permissions, MAP_FIXED rebinding, and parameter validation in `mmap_test`; verified cross-DSO PLT calls (`malloc`, `free`, `memset`, `strcmp`), function pointers, and external symbol resolution in `multidso_test`. Verified clean PASS across `make check-fb`, `tools/test_simshell.py`, `tools/test_power.py`, and `make test-rtc`.
+
+**Milestone D — PCI enumeration, virtio-blk & BeFS (COMPLETE):**
+- ✅ PCI bus scan (`kernel/dev/pci.c`): mechanism #1 config reads across bus 0, header-type walk for multi-function devices, BAR decode (I/O + 32-bit MMIO), class/subclass/vendor/device logging as `[PCI] bb:ss.f vvvv:dddd class cc:sc`. Legacy PCI config ports only, no ECAM/MMCONFIG (`ponytail: bus 0 only — extend to a recursive bus walk when a bridge appears`).
+- ✅ virtio-blk (`kernel/dev/virtio_blk.c`): split virtqueue with descriptors, avail and used rings in one contiguous low-DMA allocation; supports both the transitional 1af4:1001 I/O-port path and the modern 1af4:1042 capability path. The 0.9.5 legacy used ring must be 4 KiB aligned (a 16-byte alignment silently hangs the device). Request headers also live in DMA, not BSS — a descriptor pointing at a BSS address hands the device a physical address that never existed.
+- ✅ `/dev/vda` (read/write/flush) registered through the device layer and exposed as a VFS block node; boot self-test does a write/flush/read/restore sector round trip.
+- ✅ BeFS (BFS1) read-write mount at `/mnt/befs` (`kernel/vfs/befs.c`, ~1.6k lines): superblock validation at byte 512 (magic1/2/3, block size, byte order), inode allocation and freeing, datastream direct plus indirect block runs with allocation/release/shrink, B+tree directory nodes (parse/build/split, lower-bound search, cumulative key lengths, 7-byte key alignment), block bitmap allocate/free with free-block accounting, `create`/`mkdir`/`unlink`/`rmdir`/`rename`/`truncate`/`read`/`write`/`sync`, and BeFS `small_data` extended attributes (get/set/list/remove).
+- ✅ `tools/mkbefs.py` builds a 16 MiB BFS1 volume from scratch (boot block + superblock, bitmap, root dir inode + B+tree, indices inode + B+tree) and self-validates with `--check`.
+- ✅ `make test-befs` boots the ISO twice against one disk image and requires the self-test to pass both times with the persistence counter advancing: filesystem state genuinely reaches the virtio-blk medium.
+- ✅ `make run`/`run-uefi` attach the BeFS volume, and `system/fs_test.c` exercises BeFS through the *syscall* layer (create/write/read/sync/unlink/noent plus a cross-mount read of the kernel's counter file).
+- ✅ Regression fix found while wiring the above: my Step 2 change made `voidfs_open` claim every node and return NULL for anything but `/dev/vda`, so all voidfs opens failed with `-VE_IO` and PID 1 could no longer read `/etc/boot.conf` (init silently fell back to defaults, so *no* userland regression suite ran). Block I/O now lives in `voidfs_read`/`voidfs_write` and every other node opens normally.
 
 ## Key Design Decisions
 
