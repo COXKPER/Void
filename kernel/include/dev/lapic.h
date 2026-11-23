@@ -33,6 +33,7 @@
 /* Initialise LAPIC: disable PIC, enable LAPIC, calibrate and start timer.
  * hz = desired timer interrupt frequency (e.g. 100 for 100 Hz). */
 void lapic_init(uint32_t hz);
+void lapic_ap_init(uint32_t hz);
 
 /* Send End-of-Interrupt to LAPIC. Must be called at end of every IRQ handler. */
 void lapic_eoi(void);
@@ -42,5 +43,10 @@ uint32_t lapic_read(uint32_t reg);
 
 /* Write a LAPIC register. */
 void lapic_write(uint32_t reg, uint32_t val);
+
+/* Broadcast an INIT IPI to all other cores (all-excluding-self shorthand).
+ * Used by the panic path so APs stop touching shared state. No-op when the
+ * LAPIC is not initialised or this is a single-CPU boot. */
+void lapic_halt_others(void);
 
 #endif /* VOID_LAPIC_H */

@@ -130,6 +130,7 @@ void process_destroy(process_t *p);
 
 /* Lookup by pid; NULL if absent. */
 process_t *process_get(pid_t_v pid);
+uint32_t process_snapshot(process_t **out, uint32_t cap);
 int64_t process_queue_signal(pid_t_v pid, int sig);
 void process_kill_all_user(int sig);
 isr_frame_t *process_signal_exception(isr_frame_t *frame, int sig);

@@ -29,6 +29,7 @@ void console_putchar(char c);
 
 /* Blank the screen (framebuffer only) and home the cursor. */
 void console_clear(void);
+void console_present(void);
 
 /* Serialise a whole message so concurrent writers cannot interleave. */
 void console_lock(void);

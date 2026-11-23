@@ -248,6 +248,10 @@ void console_clear(void) {
     if (fb_usable()) fb_fill(fb, 0, fb->height);
 }
 
+void console_present(void) {
+    if (kout_backend == KOUT_VGA) gop_present();
+}
+
 void console_set_bg(uint32_t rgb) {
     console_fb_bg_color = console_fb_rgb((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb);
 }

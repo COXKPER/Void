@@ -122,5 +122,6 @@ int64_t sys_vfs_mount(process_t *p, uint64_t source, uint64_t target,
                       uint64_t fstype, uint64_t flags);
 int64_t sys_vfs_umount(process_t *p, uint64_t target);
 int64_t sys_vfs_sync(process_t *p);
+int vfs_sync_all(void);
 
 #endif

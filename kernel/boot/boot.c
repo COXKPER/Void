@@ -18,6 +18,7 @@ extern struct limine_memmap_request       limine_memmap_request;
 extern struct limine_module_request       limine_module_request;
 extern struct limine_rsdp_request         limine_rsdp_request;
 extern struct limine_executable_cmdline_request limine_executable_cmdline_request;
+extern struct limine_mp_request limine_mp_request;
 
 /* ── global boot context ──────────────────────────────────────────────── */
 boot_info_t g_boot = {0};
@@ -44,6 +45,25 @@ static boot_mem_type_t convert_memmap_type(uint64_t limine_type) {
 void boot_init(void) {
     if (limine_executable_cmdline_request.response)
         g_boot.cmdline = limine_executable_cmdline_request.response->cmdline;
+    if (limine_mp_request.response) {
+        struct limine_mp_response *r = limine_mp_request.response;
+        if (r->cpu_count && r->cpu_count <= 256 && r->cpus) {
+            static boot_cpu_t cpus[256];
+            for (uint64_t i = 0; i < r->cpu_count; i++) {
+                struct limine_mp_info *c = r->cpus[i];
+                if (!c) continue;
+                cpus[i].processor_id = c->processor_id;
+                cpus[i].lapic_id = c->lapic_id;
+                cpus[i].goto_address = (void (*)(void *))c->goto_address;
+                cpus[i].info = c;
+            }
+            g_boot.cpus = cpus;
+            g_boot.cpu_count = r->cpu_count;
+            g_boot.bsp_lapic_id = r->bsp_lapic_id;
+            g_boot.mp_flags = r->flags;
+            kprintf("[boot] Limine MP: %u CPUs, BSP LAPIC %u flags %x\n\r", r->cpu_count, r->bsp_lapic_id, r->flags);
+        } else kprintf("[boot] Limine MP response invalid\n\r");
+    } else kprintf("[boot] Limine MP unavailable\n\r");
     /* ── HHDM offset ──────────────────────────────────────────────── */
     struct limine_hhdm_response *hhdm = limine_hhdm_request.response;
     if (!hhdm) {

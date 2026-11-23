@@ -3,6 +3,7 @@
  */
 #include <arch/x86_64/gdt.h>
 #include <void/types.h>
+#include <arch/x86_64/cpu.h>
 
 /* ── GDT table (7 entries: null + 2 kernel + 2 user + TSS(2 slots)) ────
  * TSS descriptor occupies 16 bytes = 2 GDT slots (indices 5 and 6).    */
@@ -11,6 +12,48 @@
 static gdt_entry_t g_gdt[GDT_ENTRY_COUNT] ALIGNED(16) = {0};
 tss_t              g_tss ALIGNED(16)         = {0};
 static gdtr_t      g_gdtr;
+
+static void gdt_load(gdt_entry_t *gdt, tss_t *tss, uint64_t rsp0) {
+    tss->iopb_offset = 0xFFFF;
+    tss->rsp[0] = rsp0;
+    uint64_t base = (uint64_t)tss;
+    gdt[5].limit_lo = (uint16_t)(sizeof(tss_t) - 1);
+    gdt[5].base_lo = (uint16_t)base;
+    gdt[5].base_mid = (uint8_t)(base >> 16);
+    gdt[5].access = 0x89;
+    gdt[5].flags_limit_hi = 0;
+    gdt[5].base_hi = (uint8_t)(base >> 24);
+    *(uint64_t *)&gdt[6] = (uint32_t)(base >> 32);
+    gdtr_t gdtr = { .limit = 7 * sizeof(gdt_entry_t) - 1, .base = (uint64_t)gdt };
+    __asm__ volatile (
+        "lgdt %0\n\t"
+        "mov %w1, %%ax\n\t"
+        "mov %%ax, %%ds\n\t"
+        "mov %%ax, %%es\n\t"
+        "mov %%ax, %%fs\n\t"
+        "mov %%ax, %%gs\n\t"
+        "mov %%ax, %%ss\n\t"
+        "pushq %2\n\t"
+        "leaq 1f(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n\t"
+        "1:" : : "m"(gdtr), "r"((uint64_t)GDT_SEL_KDATA), "i"((uint64_t)GDT_SEL_KCODE) : "rax", "memory");
+    uint16_t selector = GDT_SEL_TSS;
+    __asm__ volatile("ltr %0" : : "r"(selector));
+}
+
+void gdt_init_cpu(gdt_entry_t *gdt, tss_t *tss, uint64_t rsp0) {
+    if (!gdt || !tss) return;
+    for (uint32_t i = 0; i < GDT_ENTRY_COUNT; i++) {
+        uint64_t *entry = (uint64_t *)&gdt[i];
+        *entry = 0;
+    }
+    gdt[1].limit_lo=0xffff; gdt[1].flags_limit_hi=0xaf; gdt[1].access=0x9a;
+    gdt[2].limit_lo=0xffff; gdt[2].flags_limit_hi=0x8f; gdt[2].access=0x92;
+    gdt[3].limit_lo=0xffff; gdt[3].flags_limit_hi=0x8f; gdt[3].access=0xf2;
+    gdt[4].limit_lo=0xffff; gdt[4].flags_limit_hi=0xaf; gdt[4].access=0xfa;
+    gdt_load(gdt, tss, rsp0);
+}
 
 /* ── helper: encode a code/data descriptor ────────────────────────────── */
 static void gdt_set_entry(uint8_t idx, uint8_t access, uint8_t flags) {
@@ -103,6 +146,13 @@ void gdt_init(void) {
         "ltr %[sel]"
         : : [sel]"r"(tss_sel)
     );
+    cpu_local_t *cpu = cpu_local_get(0);
+    if (cpu) {
+        cpu->cpu_id = 0;
+        cpu->tss = g_tss;
+        for (uint32_t i = 0; i < GDT_ENTRY_COUNT; i++) cpu->gdt[i] = g_gdt[i];
+        cpu->self = cpu;
+    }
 }
 
 /* ── gdt_set_kernel_stack ─────────────────────────────────────────────

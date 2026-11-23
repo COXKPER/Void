@@ -48,6 +48,13 @@ typedef struct {
     const char *cmdline;    /* module command line               */
 } boot_module_t;
 
+typedef struct {
+    uint32_t processor_id;
+    uint32_t lapic_id;
+    void (*goto_address)(void *info);
+    void *info;
+} boot_cpu_t;
+
 /* ── aggregate boot context ───────────────────────────────────────────── */
 typedef struct {
     /* HHDM offset: virt = phys + hhdm_offset */
@@ -70,6 +77,11 @@ typedef struct {
 
     /* Kernel command line provided by Limine (empty when unavailable). */
     const char *cmdline;
+
+    boot_cpu_t *cpus;
+    uint64_t cpu_count;
+    uint32_t bsp_lapic_id;
+    uint32_t mp_flags;
 
     /* total usable physical memory (bytes, rounded to page boundary) */
     uint64_t total_usable_memory;

@@ -7,6 +7,7 @@
  * kernel memory through a user-supplied address.
  */
 #include <syscall/syscall.h>
+#include <arch/x86_64/cpu.h>
 #include <arch/x86_64/gdt.h>
 #include <proc/process.h>
 #include <sched/sched.h>
@@ -267,10 +268,17 @@ void syscall_init(void) {
     wrmsr(IA32_FMASK, 0x700);
 
     kprintf("[SYSCALL] SYSCALL/SYSRET armed, entry @ %p\n\r", (void *)syscall_entry);
+    {
+        uint32_t lo = 0, hi = 0;
+        __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000102u));
+        kprintf("[SYSCALL] KERNEL_GS_BASE = 0x%08x%08x\n\r", (uint64_t)hi, (uint64_t)lo);
+    }
 }
 
 void syscall_set_kernel_stack(uint64_t rsp) {
     syscall_kernel_rsp = rsp;
+    cpu_local_t *cpu = this_cpu();
+    if (cpu) cpu->kernel_rsp = rsp;
 }
 
 /* ── user pointer validation ─────────────────────────────────────────────

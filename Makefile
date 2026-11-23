@@ -32,10 +32,10 @@ override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
 # ── userland ELF images ─────────────────────────────────────────────────
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf
 
 PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/libc.so build/system/cpurend.elf build/system/rhgdrv.dv
-TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -54,7 +54,7 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc test-blk test-befs iso userland system initrd test-initrd
+.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc test-blk test-befs test-smp iso userland system initrd test-initrd
 all: $(ISO)
 
 # ── BeFS test volume ────────────────────────────────────────────────────
@@ -241,8 +241,26 @@ build/system/mmap_test.c.o: system/mmap_test.c
 	@mkdir -p $(dir $@)
 	$(CC) $(UCFLAGS) -c $< -o $@
 
-build/system/mmap_test.elf: build/system/mmap_test.c.o build/system/crt0.asm.o system/user.ld
+build/system/smp_test.c.o: system/smp_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
+
+build/system/smp_test.elf: build/system/smp_test.c.o build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
+
+build/system/sysrq_test.c.o: system/sysrq_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
+
+build/system/sysrq_test.elf: build/system/sysrq_test.c.o build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o build/system/sysrq_test.c.o -o $@
+
+build/system/sysrq_crash.c.o: system/sysrq_crash.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
+
+build/system/sysrq_crash.elf: build/system/sysrq_crash.c.o build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o build/system/sysrq_crash.c.o -o $@
 
 $(LIBC_OBJ): build/system/libc/%.o: system/libc/%.c
 	@mkdir -p $(dir $@)
@@ -344,6 +362,9 @@ test-blk: $(ISO)
 	python3 tools/test_blk.py --iso $(ISO)
 test-befs: $(ISO) build/befs_disk.img
 	python3 tools/test_befs.py --iso $(ISO) --disk build/befs_disk.img
+
+test-smp: build/voidos-test.iso build/befs_disk.img
+	python3 tools/test_smp.py --iso build/voidos-test.iso --disk build/befs_disk.img --cpus 4
 
 clean:
 	rm -rf build

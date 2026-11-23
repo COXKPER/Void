@@ -101,6 +101,15 @@ limine_executable_cmdline_request:
     dq 0
     dq 0
 
+align 8
+global limine_mp_request
+limine_mp_request:
+    dq 0xc7b1dd30df4c8b88, 0x0a82e883a194f07b
+    dq 0x95a67b819a1b857e, 0xa0b61b723b6a73e0
+    dq 0
+    dq 0
+    dq 0
+
 section .limine_requests_end
     dq 0xadc0e0531bb10d03, 0x9572709f31764c62
 

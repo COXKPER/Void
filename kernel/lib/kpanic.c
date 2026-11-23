@@ -8,6 +8,8 @@
 #include <void/kpanic.h>
 #include <void/types.h>
 #include <dev/console.h>
+#include <dev/lapic.h>
+#include <arch/x86_64/cpu.h>
 
 /* ── capture current CPU state ────────────────────────────────────────── */
 static panic_regs_t capture_regs(void) {
@@ -36,7 +38,9 @@ static panic_regs_t capture_regs(void) {
     __asm__ volatile ("mov %%cr2, %0" : "=r"(r.cr2));
     __asm__ volatile ("mov %%cr3, %0" : "=r"(r.cr3));
     __asm__ volatile ("pushfq; pop %0" : "=r"(r.rflags));
-    /* RIP and RSP are approximated — we're inside this function */
+    uint64_t rip;
+    __asm__ volatile("leaq 0(%%rip), %0" : "=r"(rip));
+    r.rip = rip;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(r.rsp));
     return r;
 }
@@ -63,10 +67,12 @@ static void dump_regs(const panic_regs_t *r) {
 static void dump_stack_trace(uint64_t rbp) {
     kprintf("\n\rStack trace:\n\r");
     for (int i = 0; i < 16; i++) {
-        if (rbp == 0) break;
-        uint64_t rip = *(uint64_t *)(rbp + 8);
+        if (rbp < 0xffff800000000000ULL || rbp > 0xfffffffffffffff0ULL || (rbp & 7)) break;
+        uint64_t *frame = (uint64_t *)rbp;
+        uint64_t next = frame[0], rip = frame[1];
         kprintf("  [%u] 0x%016x\n\r", (uint64_t)i, rip);
-        rbp = *(uint64_t *)rbp;
+        if (next <= rbp || next - rbp > 0x100000) break;
+        rbp = next;
     }
 }
 
@@ -74,10 +80,9 @@ static void dump_stack_trace(uint64_t rbp) {
 static NO_RETURN void panic_body(const panic_regs_t *regs, const char *fmt,
                                  __builtin_va_list ap) {
     interrupts_disable();
-
-    /* TODO: SMP — broadcast IPI HALT to all other cores */
-
-    /* Switch the framebuffer console to panic colours and start clean. */
+    /* Park other cores first so they cannot scribble on the console or
+     * shared state while we dump. */
+    if (cpu_online_count() > 1) lapic_halt_others();
     console_set_bg(0x400000);
     console_clear();
 
@@ -88,6 +93,7 @@ static NO_RETURN void panic_body(const panic_regs_t *regs, const char *fmt,
     kprintf("Register dump:\n\r");
     dump_regs(regs);
     dump_stack_trace(regs->rbp);
+    console_present();
 
     cpu_halt();
     __builtin_unreachable();

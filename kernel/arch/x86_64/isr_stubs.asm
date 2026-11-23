@@ -72,8 +72,18 @@ ISR_NOERR i
 ISR_NOERR 255
 
 ; ── common handler: save GPRs, call C, restore, iretq ───────────────────
+extern g_gs_is_kernel
+
 isr_common:
     ; At this point stack has: [SS RSP RFLAGS CS RIP error_code vector]
+    ; Swap to kernel GS only for Ring 3-origin interrupts. Ring 0 GS already
+    ; names cpu_local_t (or the user base, on a kernel-thread path) and must
+    ; not be touched.
+    test byte [rsp + 24], 3
+    jz .gs_ready
+    swapgs
+    mov qword [rel g_gs_is_kernel], 1
+.gs_ready:
     ; Save all GPRs to form isr_frame_t
     push rax
     push rbx
@@ -114,9 +124,18 @@ isr_common:
     pop rbx
     pop rax
 
-    ; Pop vector and error code
+    ; Drop vector/error, then CS is at [rsp + 8].
     add rsp, 16
-
+    test byte [rsp + 8], 3
+    jz .return_kernel
+    ; Returning to Ring 3: undo the entry swapgs only if it is still pending.
+    ; A context switch inside the handler may have replaced the return frame,
+    ; in which case the frame's CS says nothing about the GS swap state.
+    cmp qword [rel g_gs_is_kernel], 0
+    je .return_kernel
+    mov qword [rel g_gs_is_kernel], 0
+    swapgs
+.return_kernel:
     iretq
 
 ; ── stub table (array of 48 function pointers + spurious) ────────────────

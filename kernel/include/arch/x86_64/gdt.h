@@ -61,6 +61,7 @@ typedef struct {
 
 /* ── public API ───────────────────────────────────────────────────────── */
 void gdt_init(void);
+void gdt_init_cpu(gdt_entry_t *gdt, tss_t *tss, uint64_t rsp0);
 
 /* Set TSS.RSP0 — the kernel stack used on Ring 3 → Ring 0 transitions.
  * Called by the scheduler when switching to a user thread. */

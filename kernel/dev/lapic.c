@@ -63,7 +63,8 @@ static void pit_wait_10ms(void) {
     outb(0x61, (gate & 0xFC) | 0x01);  /* enable gate, clear output */
 
     /* Wait for output bit (bit 5 of port 0x61) to go high */
-    while (!(inb(0x61) & 0x20))
+    uint32_t timeout = 10000000;
+    while (!(inb(0x61) & 0x20) && timeout--)
         __asm__ volatile ("pause");
 }
 
@@ -122,4 +123,37 @@ void lapic_init(uint32_t hz) {
     lapic_write(LAPIC_TIMER_DIV, 0x03);    /* divide by 16 */
     lapic_write(LAPIC_TIMER_LVT, IRQ_VECTOR_TIMER | LAPIC_TIMER_PERIODIC);
     lapic_write(LAPIC_TIMER_INIT, ticks_per_tick);
+}
+
+void lapic_ap_init(uint32_t hz) {
+    if (!hz || !lapic_base) return;
+    lapic_write(LAPIC_SPURIOUS, IRQ_VECTOR_SPURIOUS | 0x100);
+    lapic_write(LAPIC_TPR, 0);
+    lapic_write(LAPIC_TIMER_DIV, 0x03);
+    lapic_write(LAPIC_TIMER_LVT, LAPIC_TIMER_MASKED);
+    lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFF);
+    pit_wait_10ms();
+    uint32_t elapsed = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
+    lapic_write(LAPIC_TIMER_LVT, LAPIC_TIMER_MASKED);
+    if (!elapsed) return;
+    uint32_t count = (elapsed * 100u) / hz;
+    if (!count) return;
+    lapic_write(LAPIC_TIMER_DIV, 0x03);
+    lapic_write(LAPIC_TIMER_LVT, IRQ_VECTOR_TIMER | LAPIC_TIMER_PERIODIC);
+    lapic_write(LAPIC_TIMER_INIT, count);
+}
+
+void lapic_halt_others(void) {
+    if (!lapic_base) return;
+    /* Broadcast INIT via the all-excluding-self destination shorthand:
+     * delivery mode 101 (INIT), level assert, shorthand 11. APs that are
+     * already in cli;hlt stay there; running ones vector through their
+     * INIT handling and park. */
+    lapic_write(LAPIC_ICR_HI, 0);
+    lapic_write(LAPIC_ICR_LO, 0x000C4500);
+    /* Wait for the delivery-status bit to clear (10 ms cap). */
+    for (uint32_t i = 0; i < 100000; i++) {
+        if (!(lapic_read(LAPIC_ICR_LO) & 0x1000)) break;
+        __asm__ volatile("pause");
+    }
 }

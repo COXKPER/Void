@@ -25,19 +25,22 @@ bits 64
 extern syscall_dispatch
 
 section .data
-; Kernel stack top for the thread currently on this CPU.  Single-CPU only;
-; SMP will move this into per-CPU storage reached through swapgs/GS.
+; Retained as a BSP fallback for the earliest boot window.
 global syscall_kernel_rsp
 syscall_kernel_rsp: dq 0
 ; Scratch slot for the user RSP during the stack switch.  Safe because IF is
 ; cleared by FMASK on entry, so nothing can interleave before we push it.
 syscall_user_rsp:   dq 0
 
+extern g_gs_is_kernel
+
 section .text
 global syscall_entry
 syscall_entry:
+    swapgs
+    mov qword [rel g_gs_is_kernel], 1
     mov [rel syscall_user_rsp], rsp
-    mov rsp, [rel syscall_kernel_rsp]
+    mov rsp, [gs:32]                 ; cpu_local_t.kernel_rsp
 
     ; ── IRETQ trailer (pushed in the order the CPU would) ───────────
     push qword GDT_SEL_UDATA3            ; ss
@@ -88,4 +91,13 @@ syscall_entry:
     pop rax
 
     add rsp, 16                  ; drop vector + error_code
+    ; Return to Ring 3: undo the entry swapgs only if it is still pending.
+    ; A context switch may have brought us here through a kernel-thread path
+    ; where GS never held the kernel base, in which case swapping would
+    ; corrupt the GS contract (KGS would be left 0).
+    cmp qword [rel g_gs_is_kernel], 0
+    je .gs_already_user
+    mov qword [rel g_gs_is_kernel], 0
+    swapgs
+.gs_already_user:
     iretq

@@ -369,10 +369,13 @@ void *acpi_find_table(const char *sig, int index) {
 #define ACPI_MADT_LAPIC        0
 #define ACPI_MADT_IOAPIC       1
 #define ACPI_MADT_INT_OVERRIDE 2
+#define ACPI_MADT_LAPIC_OVERRIDE 5
+#define ACPI_MADT_X2APIC         9
+#define ACPI_MADT_X2APIC_NMI     10
 
 static void acpi_walk_madt(uint64_t madt_phys, uint32_t madt_len,
                            acpi_madt_cb_t cb, void *arg, int *overrides) {
-    uint32_t off = 8;   /* entries[] starts after the 36-byte header */
+    uint32_t off = 44;   /* SDT header(36) + MADT fixed fields(8) */
     int n = 0;
     while (off + 2 <= madt_len) {
         uint8_t type = acpi_rdb(madt_phys, off);
@@ -380,7 +383,11 @@ static void acpi_walk_madt(uint64_t madt_phys, uint32_t madt_len,
         if (elen < 2 || (uint32_t)(off + elen) > madt_len) break;
 
         if (type == ACPI_MADT_LAPIC || type == ACPI_MADT_IOAPIC ||
-            type == ACPI_MADT_INT_OVERRIDE) {
+            type == ACPI_MADT_INT_OVERRIDE || type == ACPI_MADT_LAPIC_OVERRIDE ||
+            type == ACPI_MADT_X2APIC || type == ACPI_MADT_X2APIC_NMI) {
+            static const uint8_t min_len[] = { 8, 12, 10, 6, 12, 8 };
+            if (elen < min_len[type == 0 ? 0 : type == 1 ? 1 : type == 2 ? 2 :
+                                type == 5 ? 3 : type == 9 ? 4 : 5]) break;
             acpi_madt_entry_t ent;
             ent.type   = type;
             ent.length = elen;
@@ -405,9 +412,57 @@ int acpi_get_madt(acpi_madt_cb_t cb, void *arg, int *override_count) {
     if (!madt) return -1;
 
     uint32_t len = acpi_rd32(madt, 4);
-    if (len < 44) return -1;   /* header(36) + local addr(4) + flags(4) */
+    if (len < 44 || len > 16 * 1024 * 1024 || !acpi_checksum_at(madt, len)) return -1;
     acpi_walk_madt(madt, len, cb, arg, override_count);
     return 0;
+}
+
+static void topology_entry(const acpi_madt_entry_t *e, void *arg) {
+    acpi_topology_t *t = arg;
+    const uint8_t *p = e->data;
+    if (e->type == ACPI_MADT_LAPIC && e->length >= 8) {
+        uint32_t flags = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                         ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+        uint32_t id = p[3];
+        if ((flags & 3) && t->cpu_count < ACPI_MAX_CPUS)
+            t->lapic_ids[t->cpu_count++] = id;
+    } else if (e->type == ACPI_MADT_IOAPIC && e->length >= 12 &&
+               t->ioapic_count < ACPI_MAX_CPUS) {
+        uint32_t i = t->ioapic_count++;
+        t->ioapic_ids[i] = p[2];
+        t->ioapic_addresses[i] = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                                 ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+        t->ioapic_gsis[i] = (uint32_t)p[8] | ((uint32_t)p[9] << 8) |
+                            ((uint32_t)p[10] << 16) | ((uint32_t)p[11] << 24);
+    } else if (e->type == ACPI_MADT_LAPIC_OVERRIDE && e->length >= 12) {
+        uint64_t base = 0;
+        for (unsigned i = 0; i < 8; i++) base |= (uint64_t)p[4 + i] << (8 * i);
+        if (base) t->lapic_address = base;
+    } else if (e->type == ACPI_MADT_X2APIC && e->length >= 16) {
+        uint32_t id = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                      ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+        uint32_t flags = (uint32_t)p[8] | ((uint32_t)p[9] << 8) |
+                         ((uint32_t)p[10] << 16) | ((uint32_t)p[11] << 24);
+        if ((flags & 3) && t->cpu_count < ACPI_MAX_CPUS)
+            t->lapic_ids[t->cpu_count++] = id;
+    }
+}
+
+int acpi_get_topology(acpi_topology_t *out) {
+    if (!out) return -1;
+    for (uint64_t i = 0; i < sizeof(*out); i++) ((uint8_t *)out)[i] = 0;
+    uint64_t madt = 0;
+    for (int i = 0; i < g_table_count; i++) {
+        const char *s = acpi_table_ptr(g_tables[i]);
+        if (s && s[0]=='A' && s[1]=='P' && s[2]=='I' && s[3]=='C') { madt = g_tables[i]; break; }
+    }
+    if (!madt) return -1;
+    uint32_t len = acpi_rd32(madt, 4);
+    if (len < 44 || len > 16 * 1024 * 1024 || !acpi_checksum_at(madt, len)) return -1;
+    out->lapic_address = acpi_rd32(madt, 36);
+    out->madt_flags = acpi_rd32(madt, 40);
+    if (acpi_get_madt(topology_entry, out, NULL)) return -1;
+    return out->lapic_address ? 0 : -1;
 }
 
 /* ── init ─────────────────────────────────────────────────────────────── */

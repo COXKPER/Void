@@ -30,6 +30,21 @@ void *acpi_find_table(const char *sig, int index);
 #define ACPI_MADT_LAPIC        0   /* processor local APIC    */
 #define ACPI_MADT_IOAPIC       1   /* IO APIC                 */
 #define ACPI_MADT_INT_OVERRIDE 2   /* interrupt source override */
+#define ACPI_MADT_LAPIC_OVERRIDE 5
+#define ACPI_MADT_X2APIC 9
+
+#define ACPI_MAX_CPUS 16
+typedef struct {
+    uint64_t lapic_address;
+    uint32_t lapic_ids[ACPI_MAX_CPUS];
+    uint32_t cpu_count;
+    uint32_t ioapic_ids[ACPI_MAX_CPUS];
+    uint32_t ioapic_addresses[ACPI_MAX_CPUS];
+    uint32_t ioapic_gsis[ACPI_MAX_CPUS];
+    uint32_t ioapic_count;
+    uint32_t bsp_lapic_id;
+    uint32_t madt_flags;
+} acpi_topology_t;
 
 typedef struct {
     uint8_t       type;      /* ACPI_MADT_*                        */
@@ -46,6 +61,7 @@ typedef void (*acpi_madt_cb_t)(const acpi_madt_entry_t *e, void *arg);
  * interrupt-source-override entries.  Returns 0 when the MADT exists and
  * was walked, -1 when there is none. */
 int acpi_get_madt(acpi_madt_cb_t cb, void *arg, int *override_count);
+int acpi_get_topology(acpi_topology_t *out);
 
 /* acpi_selftest — deterministic [ACPI] PASS/FAIL lines, run after a
  * successful acpi_init (before the scheduler).  Asserts the parser self-

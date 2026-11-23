@@ -1,7 +1,11 @@
 /* VoidOS — read-only initramfs-backed voidfs backend. */
 #include <void/voidfs.h>
 #include <void/vfs_internal.h>
+#include <proc/process.h>
+#include <sched/sched.h>
+#include <arch/x86_64/idt.h>
 #include <dev/virtio_blk.h>
+#include <arch/x86_64/cpu.h>
 #include <void/device.h>
 #include <syscall/syscall.h>
 #include <mm/kheap.h>
@@ -15,6 +19,7 @@
 #include <void/fb.h>
 #include <void/vfs_internal.h>
 #include <dev/console.h>
+#include <void/kpanic.h>
 
 void power_request_init(uint32_t kind);
 
@@ -25,7 +30,7 @@ void power_request_init(uint32_t kind);
 
 typedef enum { SPECIAL_NULL, SPECIAL_ZERO, SPECIAL_MEMINFO, SPECIAL_UPTIME,
     SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_TTY, SPECIAL_BLOCK,
-    SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD, SPECIAL_MOUNTS } vfs_special_t;
+    SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD, SPECIAL_MOUNTS, SPECIAL_SYSRQ } vfs_special_t;
 
 typedef struct voidfs_node {
     vfs_node_t vfs;
@@ -38,6 +43,49 @@ typedef struct voidfs_node {
 static voidfs_node_t *g_root;
 static bool g_initrd_mounted;
 static uint64_t g_initrd_bytes;
+
+static NO_RETURN void sysrq_crash(void) {
+    panic_regs_t r = {0};
+    __asm__ volatile("mov %%rax,%0; mov %%rbx,%1; mov %%rcx,%2; mov %%rdx,%3; mov %%rsi,%4; mov %%rdi,%5; mov %%rbp,%6; mov %%rsp,%7; mov %%r8,%8; mov %%r9,%9; mov %%r10,%10; mov %%r11,%11; mov %%r12,%12; mov %%r13,%13; mov %%r14,%14; mov %%r15,%15"
+        : "=m"(r.rax),"=m"(r.rbx),"=m"(r.rcx),"=m"(r.rdx),"=m"(r.rsi),"=m"(r.rdi),"=m"(r.rbp),"=m"(r.rsp),"=m"(r.r8),"=m"(r.r9),"=m"(r.r10),"=m"(r.r11),"=m"(r.r12),"=m"(r.r13),"=m"(r.r14),"=m"(r.r15));
+    __asm__ volatile("leaq 0(%%rip),%0" : "=r"(r.rip));
+    __asm__ volatile("mov %%cr2,%0" : "=r"(r.cr2));
+    __asm__ volatile("mov %%cr3,%0" : "=r"(r.cr3));
+    __asm__ volatile("pushfq; pop %0" : "=r"(r.rflags));
+    kpanic_regs(&r, "SysRq: Triggering a crash");
+}
+
+static void sysrq_dump_memory(void) {
+    kprintf("[SysRq] MemTotal=%u KiB MemFree=%u KiB HeapUsed=%u bytes\n\r",
+        g_boot.total_usable_memory / 1024, pmm_free_count() * PAGE_SIZE / 1024, kheap_used());
+}
+static void sysrq_dump_tasks(void) {
+    process_t *items[MAX_PROCESSES];
+    uint32_t n = process_snapshot(items, MAX_PROCESSES);
+    for (uint32_t i = 0; i < n; i++) {
+        process_t *p = items[i];
+        thread_t *t = p->thread;
+        uint64_t rip = 0;
+        if (t && t->rsp) rip = ((isr_frame_t *)(uintptr_t)t->rsp)->rip;
+        kprintf("[SysRq] PID=%d PPID=%d state=%u RIP=0x%016x\n\r", p->pid, p->ppid, p->state, rip);
+    }
+}
+static int64_t sysrq_write(const void *buf, uint64_t n) {
+    if (!buf || !n || n > 64) return -VE_INVAL;
+    const char *s = buf;
+    for (uint64_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '\n' || c == '\r' || c == ' ') continue;
+        if (c == 'c') sysrq_crash();
+        if (c == 's') { int e = vfs_sync_all(); kprintf("[SysRq] sync %s (%d)\n\r", e ? "failed" : "complete", e); }
+        else if (c == 'b') x86_reboot();
+        else if (c == 'o') acpi_poweroff();
+        else if (c == 'm') sysrq_dump_memory();
+        else if (c == 't') sysrq_dump_tasks();
+        else return -VE_INVAL;
+    }
+    return (int64_t)n;
+}
 
 static bool kstr_has_char(const char *s, char wanted) {
     while (*s) if (*s++ == wanted) return true;
@@ -68,7 +116,18 @@ static uint64_t special_text(vfs_special_t kind, char *b, uint64_t cap) {
         append_text(b, cap, &n, " "); append_u64(b, cap, &n, ticks / 100);
         append_text(b, cap, &n, "."); if (frac < 10) append_text(b, cap, &n, "0");
         append_u64(b, cap, &n, frac); append_text(b, cap, &n, "\n");
-    } else if (kind == SPECIAL_CPUINFO) append_text(b, cap, &n, "processor: 0\narchitecture: x86_64\ncores: 1\n");
+    } else if (kind == SPECIAL_CPUINFO) {
+        uint32_t count = cpu_online_count();
+        if (count > MAX_CPUS) count = MAX_CPUS;
+        for (uint32_t i = 0; i < count; i++) {
+            cpu_local_t *cpu = cpu_local_get(i);
+            append_text(b, cap, &n, "processor: "); append_u64(b, cap, &n, i);
+            append_text(b, cap, &n, "\nLAPIC ID: ");
+            append_u64(b, cap, &n, cpu ? cpu->lapic_id : 0);
+            append_text(b, cap, &n, "\narchitecture: x86_64\n");
+        }
+        append_text(b, cap, &n, "cores: "); append_u64(b, cap, &n, count); append_text(b, cap, &n, "\n");
+    }
     else if (kind == SPECIAL_STATUS) {
         process_t *p = process_get(1); append_text(b, cap, &n, "Name: simshell\nState: ");
         if (!p) append_text(b, cap, &n, "exited\nPid: 1\nPPid: 0\nVmSize: 0 kB\n");
@@ -155,6 +214,7 @@ static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, 
     if (f->vfs.kind == VFS_KIND_SPECIAL) {
         if (f->special == SPECIAL_NULL) return 0;
         if (f->special == SPECIAL_POWER) return -VE_ACCES;
+        if (f->special == SPECIAL_SYSRQ) return 0;
         if (f->special == SPECIAL_TTY) return tty_read((uint64_t)(uintptr_t)buf, n > VFS_STAGING_SIZE ? VFS_STAGING_SIZE : n, 0);
         if (f->special == SPECIAL_KBD) { uint64_t done = 0; while (done < n) { int ch = kbd_getchar(); if (ch < 0) break; ((uint8_t *)buf)[done++] = (uint8_t)ch; } return (int64_t)done; }
         if (f->special == SPECIAL_FB) return -VE_IO;
@@ -188,6 +248,7 @@ static void *voidfs_open(void *fs,vfs_node_t *node,int flags){(void)fs;(void)nod
 static int voidfs_close(void *fs,vfs_node_t *node,void *handle){(void)fs;(void)node;(void)handle;return 0;}
 static int64_t voidfs_write(void *fs, vfs_node_t *node, uint64_t pos, const void *buf, uint64_t n) {
     (void)fs; voidfs_node_t *f = node ? node->private_data : NULL;
+    if (f && f->special == SPECIAL_SYSRQ) return sysrq_write(buf, n);
     if (!f || f->special != SPECIAL_BLOCK) return -VE_ACCES;
     uint64_t total = virtio_blk_sector_count() * 512;
     if (!n) return 0;
@@ -233,17 +294,18 @@ void voidfs_init(void) {
     voidfs_node_t *dev = new_node(VFS_KIND_DIR, "dev", NULL, 0), *proc = new_node(VFS_KIND_DIR, "proc", NULL, 0), *sys = new_node(VFS_KIND_DIR, "sys", NULL, 0), *power = new_node(VFS_KIND_DIR, "power", NULL, 0), *etc = new_node(VFS_KIND_DIR, "etc", NULL, 0), *mnt = new_node(VFS_KIND_DIR, "mnt", NULL, 0);
     if (!dev || !proc || !sys || !power || !etc || !mnt || tree_add(root, dev) || tree_add(root, proc) || tree_add(root, sys) || tree_add(sys, power) || tree_add(root, etc) || tree_add(root, mnt)) { kprintf("[VFS] FATAL: tree init failed\n\r"); return; }
 #define NODE(parent, kind, name, data, size) do { voidfs_node_t *n = new_node(kind,name,data,size); if (!n || tree_add(parent,n)) { kprintf("[VFS] FATAL: node init failed\n\r"); return; } } while (0)
-#define SPECIAL(parent,name,sp) do { voidfs_node_t *n=new_node(VFS_KIND_SPECIAL,name,NULL,0); if(!n){kprintf("[VFS] FATAL: special init failed\n\r");return;} n->special=sp; if(tree_add(parent,n)){kprintf("[VFS] FATAL: special init failed\n\r");return;} } while (0)
+#define SPECIAL(parent,name,sp) do { voidfs_node_t *n=new_node(VFS_KIND_SPECIAL,name,NULL,0); if(!n){kprintf("[VFS] FATAL: special init failed\n\r");return;} n->special=sp; n->vfs.flags=(uint32_t)sp; if(tree_add(parent,n)){kprintf("[VFS] FATAL: special init failed\n\r");return;} } while (0)
     SPECIAL(dev,"null",SPECIAL_NULL); SPECIAL(dev,"zero",SPECIAL_ZERO); SPECIAL(dev,"tty",SPECIAL_TTY); SPECIAL(dev,"kbd",SPECIAL_KBD); SPECIAL(dev,"fb0",SPECIAL_FB);
     if(virtio_blk_present()){SPECIAL(dev,"vda",SPECIAL_BLOCK);voidfs_node_t *disk=tree_find(dev,"vda");disk->vfs.kind=VFS_KIND_REG;disk->vfs.size=virtio_blk_sector_count()*512;}
     SPECIAL(proc,"meminfo",SPECIAL_MEMINFO); SPECIAL(proc,"uptime",SPECIAL_UPTIME); SPECIAL(proc,"cmdline",SPECIAL_CMDLINE); SPECIAL(proc,"cpuinfo",SPECIAL_CPUINFO);
     SPECIAL(proc,"mounts",SPECIAL_MOUNTS);
+    SPECIAL(proc,"sysrq",SPECIAL_SYSRQ); SPECIAL(proc,"sysrq-trigger",SPECIAL_SYSRQ);
     voidfs_node_t *piddir = new_node(VFS_KIND_DIR,"1",NULL,0); if(!piddir||tree_add(proc,piddir)){kprintf("[VFS] FATAL: proc init failed\n\r");return;} SPECIAL(piddir,"status",SPECIAL_STATUS); SPECIAL(power,"state",SPECIAL_POWER);
     static const char hello[]="Hello, VoidOS!\n", test[]="This is a test file.\n", ver[]="Phase 10\n";
     NODE(root,VFS_KIND_REG,"hello.txt",hello,sizeof(hello)-1); NODE(root,VFS_KIND_REG,"test.txt",test,sizeof(test)-1); NODE(etc,VFS_KIND_REG,"version.txt",ver,sizeof(ver)-1);
     static const char bootconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"boot.conf",bootconf,sizeof(bootconf)-1);
-    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/multidso_test.elf\nrespawn /boot/simshell.elf\n";
+    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/sysrq_crash.elf\noneshot /boot/multidso_test.elf\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"test.conf",testconf,sizeof(testconf)-1);
 #undef NODE
 #undef SPECIAL

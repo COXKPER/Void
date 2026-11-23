@@ -242,6 +242,14 @@ process_t *process_get(pid_t_v pid) {
     return NULL;
 }
 
+uint32_t process_snapshot(process_t **out, uint32_t cap) {
+    if (!out || !cap) return 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < MAX_PROCESSES && n < cap; i++)
+        if (proc_table[i].state != PROC_UNUSED) out[n++] = &proc_table[i];
+    return n;
+}
+
 process_t *process_current(void) {
     thread_t *t = sched_current();
     return t ? t->proc : NULL;

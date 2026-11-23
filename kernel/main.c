@@ -8,6 +8,7 @@
 #include <dev/gop.h>
 #include <dev/serial.h>
 #include <arch/x86_64/idt.h>
+#include <arch/x86_64/cpu.h>
 #include <dev/lapic.h>
 #include <mm/vmm.h>
 #include <sched/sched.h>
@@ -236,10 +237,12 @@ void NO_RETURN kernel_main(void) {
 
     idt_register_irq(0, timer_handler);
     lapic_init(100);
+    cpu_init_bsp(lapic_read(LAPIC_ID) >> 24);
 
     sched_init();
     process_init();
     syscall_init();
+    smp_init();
 
     const char *cmdline = g_boot.cmdline;
     bool run_tests = false;
