@@ -103,6 +103,8 @@ struct timespec {
 #define VE_SPACE   28
 #define VE_NAMETOOLONG 36
 #define VE_NOSYS   38
+#define VE_NOTEMPTY 39
+#define VE_XDEV    18
 
 /* ── syscall wrappers ───────────────────────────────────────────────── */
 

@@ -19,6 +19,7 @@
 #include <dev/console.h>
 #include <syscall/syscall.h>
 #include <void/boot.h>
+#include <void/kpanic.h>
 
 #define MAX_THREADS         64
 
@@ -45,10 +46,16 @@ static void thread_entry_trampoline(void) {
 
 /* ── allocate a kernel stack (mapped pages) ──────────────────────────── */
 static uint64_t *alloc_kstack(uint64_t *out_base) {
-    /* Allocate virtual range + physical frames */
+    /* Allocate virtual range + physical frames.
+     * ponytail: static vaddr bump allocator; MUST stay disjoint from the
+     * kheap range, which spans [0x90000000, 0xA00000000) in the same
+     * address family. Stacks therefore start one page above KHEAP_MAX;
+     * the 256 MiB band [0xA0000000, 0xB0000000) is stack VA space. If
+     * that is ever tight, reserve the range with a real VA allocator
+     * instead of this bump pointer. */
+    static uint64_t next_stack_vaddr = 0xFFFFFFFFA0001000ULL;
+    if (next_stack_vaddr >= 0xFFFFFFFFB0000000ULL) return NULL; /* VA exhausted */
     uint64_t cr3 = vmm_kernel_pml4();
-    /* ponytail: static vaddr bump allocator; upgrade to proper VA allocator */
-    static uint64_t next_stack_vaddr = 0xFFFFFFFF91000000ULL;
 
     uint64_t base = next_stack_vaddr;
     next_stack_vaddr += KTHREAD_STACK_SIZE + PAGE_SIZE; /* +guard page gap */
@@ -175,7 +182,23 @@ static thread_t *pick_next(void) {
 isr_frame_t *sched_tick(isr_frame_t *frame) {
     if (!scheduler_active) return frame;
 
-    /* Save current thread's RSP (points to its isr_frame_t on its stack) */
+    /* Save current thread's RSP (points to its isr_frame_t on its stack).
+     * Validate the frame we are about to park: a pointer below the stack
+     * base or a bogus CS means the entry stub's push sequence was disturbed
+     * and restoring it later would iretq into garbage. */
+    {
+        isr_frame_t *in = frame;
+        bool in_stack = !current->stack_base ||
+                        ((uint64_t)in >= (uint64_t)current->stack_base &&
+                         (uint64_t)in + sizeof(isr_frame_t) <=
+                             (uint64_t)current->stack_base + current->stack_size);
+        bool in_cs = in && (in->cs == 0x08 || in->cs == 0x23);
+        if (!in_stack || !in_cs) {
+            kpanic("sched: bad save tid=%u frame=%p base=%p cs=%x",
+                   current->tid, (void *)in, (void *)current->stack_base,
+                   (unsigned)(in ? in->cs : 0));
+        }
+    }
     current->rsp = (uint64_t)frame;
     if (current->state == THREAD_RUNNING)
         current->state = THREAD_READY;
@@ -198,8 +221,36 @@ isr_frame_t *sched_tick(isr_frame_t *frame) {
 
     current = next;
 
-    /* Return the new thread's saved frame — isr_common will restore from it */
-    return (isr_frame_t *)next->rsp;
+    /* Return the new thread's saved frame — isr_common will restore from it.
+     * Validate before restoring: a frame outside the thread's kernel stack,
+     * or with a bogus CS, would iretq into nowhere (#GP with a garbage
+     * trailer). Panic with the thread identity so the corruptor is
+     * identifiable instead of dying three frames later. */
+    isr_frame_t *out = (isr_frame_t *)next->rsp;
+    /* tid 0 is the boot thread: it runs on the Limine boot stack, so it has
+     * no allocated kstack to bound-check — only its CS is validated. */
+    bool stack_ok = !next->stack_base ||
+                    ((uint64_t)out >= (uint64_t)next->stack_base &&
+                     (uint64_t)out + sizeof(isr_frame_t) <=
+                         (uint64_t)next->stack_base + next->stack_size);
+    bool cs_ok = out && (out->cs == 0x08 || out->cs == 0x23);
+    if (!stack_ok || !cs_ok) {
+        /* Dump the parked TCB and the frame head so the corrupting write is
+         * identifiable from one boot log. */
+        kprintf("[SCHED] TCB dump tid=%u state=%d cr3=%p next=%p wq_next=%p\n\r",
+                next->tid, (int)next->state, (void *)next->cr3,
+                (void *)next->next, (void *)next->wq_next);
+        const uint64_t *q = (const uint64_t *)out;
+        for (int i = 0; i < 22; i += 4) {
+            kprintf("[SCHED] frame[%d]=%p %p %p %p\n\r", i,
+                    (void *)q[i], (void *)q[i + 1],
+                    (void *)q[i + 2], (void *)q[i + 3]);
+        }
+        kpanic("sched: corrupt frame tid=%u rsp=%p base=%p cs=%x",
+               next->tid, (void *)next->rsp, (void *)next->stack_base,
+               (unsigned)(out ? out->cs : 0));
+    }
+    return out;
 }
 
 /* ── sched_yield ─────────────────────────────────────────────────────────

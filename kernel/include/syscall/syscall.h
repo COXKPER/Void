@@ -101,6 +101,9 @@ struct timespec {
 #define VE_SPACE  28    /* ENOSPC  */
 #define VE_EXIST  17    /* EEXIST  */
 #define VE_BUSY   16    /* EBUSY   */
+#define VE_NOTEMPTY 39 /* ENOTEMPTY */
+#define VE_XDEV   18    /* EXDEV   */
+#define VE_RANGE  34    /* ERANGE  */
 
 /* Marker placed in isr_frame_t.vector for frames built by syscall_entry,
  * so the scheduler and fault handlers can tell a syscall frame from a

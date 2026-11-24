@@ -84,6 +84,119 @@ int main(void){
         memset(buf,0,sizeof(buf));n=fd>=0?sys_read((int)fd,buf,3):-1;
         check("befs persists across mounts",n>0&&buf[0]>='1'&&buf[0]<='9');
         if(fd>=0)sys_close((int)fd);
+
+        /* ── Deliverable 2 stress tests ───────────────────────────────
+         * 1. refcount lifecycle: open -> unlink -> write -> final close
+         *    must free blocks only at the last close, never double-free. */
+        long rc = sys_open("/mnt/befs/stress_rc", O_CREAT|O_RDWR|O_TRUNC);
+        check("befs refcount open", rc>=3);
+        if (rc>=0) {
+            check("befs refcount unlink while open", sys_unlink("/mnt/befs/stress_rc")==0);
+            check("befs refcount write after unlink", sys_write((int)rc,"still-open",10)==10);
+            check("befs refcount close", sys_close((int)rc)==0);
+            check("befs refcount gone", sys_open("/mnt/befs/stress_rc",O_RDONLY)==-VE_NOENT);
+        }
+
+        /* 2. >80 KiB file: first run covers 16 blocks, so writes past it must
+         *    land in indirect runs. Pattern is position-dependent so a stale
+         *    or misdirected block cannot pass verification. */
+        long big = sys_open("/mnt/befs/stress_big", O_CREAT|O_RDWR|O_TRUNC);
+        check("befs big open", big>=3);
+        if (big>=0) {
+            static char pattern[4096];
+            long total = 81920;                    /* 20 blocks, past the 16-block first run */
+            long written = 0;
+            while (written < total) {
+                for (long i=0;i<4096;i++) pattern[i]=(char)('A'+((written+i)%26));
+                long w = sys_write((int)big, pattern, 4096);
+                if (w != 4096) break;
+                written += w;
+            }
+            check("befs big write 80K+", written==total);
+            check("befs big sync", sys_sync()==0);
+            check("befs big close", sys_close((int)big)==0);
+            /* Re-read and verify the pattern survives the indirect runs. */
+            big = sys_open("/mnt/befs/stress_big", O_RDONLY);
+            int ok = big>=0;
+            long got = 0;
+            while (ok && got < total) {
+                memset(buf,0,sizeof(buf));
+                long r = sys_read((int)big, buf, sizeof(buf));
+                if (r <= 0) { ok = 0; break; }
+                for (long i=0;i<r;i++)
+                    if (buf[i] != (char)('A'+((got+i)%26))) { ok = 0; break; }
+                got += r;
+            }
+            check("befs big verify indirect", ok && got==total);
+            if (big>=0) sys_close((int)big);
+            check("befs big unlink", sys_unlink("/mnt/befs/stress_big")==0);
+        }
+
+        /* 3. >32-entry directory forces B+tree node splits; enumerate back. */
+        check("befs split mkdir", sys_mkdir("/mnt/befs/stress_dir")==0);
+        int splits_ok = 1;
+        char nbuf[64];
+        for (int i=0;i<40;i++) {
+            nbuf[0]=0;
+            const char *pre="/mnt/befs/stress_dir/f";
+            unsigned long z=0; while(pre[z]){nbuf[z]=pre[z];z++;}
+            if(i>=10)nbuf[z++]=(char)('0'+i/10);
+            nbuf[z++]=(char)('0'+i%10);nbuf[z]=0;
+            long f=sys_open(nbuf,O_CREAT|O_WRONLY|O_TRUNC);
+            if(f<0){splits_ok=0;break;}
+            if(sys_write((int)f,"x",1)!=1)splits_ok=0;
+            if(sys_close((int)f)!=0)splits_ok=0;
+        }
+        check("befs split create 40", splits_ok);
+        /* Every entry must still be findable after the tree rebuilt. */
+        int found = 0;
+        for (int i=0;i<40;i++) {
+            nbuf[0]=0;
+            const char *pre="/mnt/befs/stress_dir/f";
+            unsigned long z=0; while(pre[z]){nbuf[z]=pre[z];z++;}
+            if(i>=10)nbuf[z++]=(char)('0'+i/10);
+            nbuf[z++]=(char)('0'+i%10);nbuf[z]=0;
+            long f=sys_open(nbuf,O_RDONLY);
+            if(f>=0){found++;sys_close((int)f);}
+        }
+        check("befs split find 40", found==40);
+        check("befs split sync", sys_sync()==0);
+        int removed = 0;
+        for (int i=0;i<40;i++) {
+            nbuf[0]=0;
+            const char *pre="/mnt/befs/stress_dir/f";
+            unsigned long z=0; while(pre[z]){nbuf[z]=pre[z];z++;}
+            if(i>=10)nbuf[z++]=(char)('0'+i/10);
+            nbuf[z++]=(char)('0'+i%10);nbuf[z]=0;
+            if(sys_unlink(nbuf)==0)removed++;
+        }
+        check("befs split unlink 40", removed==40);
+        check("befs split rmdir", sys_rmdir("/mnt/befs/stress_dir")==0);
+
+        /* 4. edge-case semantics across all backends. */
+        /* rmdir of a non-empty directory must be refused. (Mount roots are
+         * handled by the parent's RO voidfs and return -VE_ACCES, so pin a
+         * real subdirectory with a file in each backend.) */
+        check("tmpfs ne mkdir", sys_mkdir("/tmp/ne")==0);
+        fd=sys_open("/tmp/ne/pin",O_CREAT|O_WRONLY);if(fd>=0)sys_close((int)fd);
+        check("tmpfs rmdir nonempty", sys_rmdir("/tmp/ne")==-VE_NOTEMPTY);
+        check("tmpfs ne cleanup", sys_unlink("/tmp/ne/pin")==0&&sys_rmdir("/tmp/ne")==0);
+        check("befs ne mkdir", sys_mkdir("/mnt/befs/ne")==0);
+        fd=sys_open("/mnt/befs/ne/pin",O_CREAT|O_WRONLY);if(fd>=0)sys_close((int)fd);
+        check("befs rmdir nonempty", sys_rmdir("/mnt/befs/ne")==-VE_NOTEMPTY);
+        check("befs ne cleanup", sys_unlink("/mnt/befs/ne/pin")==0&&sys_rmdir("/mnt/befs/ne")==0);
+        fd=sys_open("/tmp/xdev-src",O_CREAT|O_WRONLY);check("xdev-src create",fd>=3);if(fd>=0)sys_close((int)fd);
+        check("rename cross-mount", sys_rename("/tmp/xdev-src","/mnt/befs/xdev-dst")==-VE_XDEV);
+        check("rename within tmpfs", sys_rename("/tmp/xdev-src","/tmp/xdev-dst")==0);
+        check("rename cross-mount back", sys_rename("/tmp/xdev-dst","/mnt/befs/xdev-dst")==-VE_XDEV);
+        check("xdev-dst still in tmpfs", sys_unlink("/tmp/xdev-dst")==0);
+        fd=sys_open("/tmp/trailing",O_CREAT|O_WRONLY);
+        check("create normal",fd>=3);if(fd>=0)sys_close((int)fd);
+        check("create trailing slash", sys_open("/tmp/slashed/",O_CREAT|O_WRONLY)==-VE_NOTDIR);
+        check("befs create trailing slash", sys_open("/mnt/befs/slashed/",O_CREAT|O_WRONLY)==-VE_NOTDIR);
+        check("trailing slash no inode", sys_open("/tmp/slashed",O_RDONLY)==-VE_NOENT);
+        check("trailing slash befs no inode", sys_open("/mnt/befs/slashed",O_RDONLY)==-VE_NOENT);
+        check("tmpfs cleanup", sys_unlink("/tmp/trailing")==0);
     }
 
     char line[64];unsigned long k=0;const char *head="[FS] Done: ";while(*head)line[k++]=*head++;line[k++]=(char)('0'+fails);const char *tail=" fail(s)\n";while(*tail)line[k++]=*tail++;sys_write(1,line,k);

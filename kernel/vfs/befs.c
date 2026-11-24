@@ -425,9 +425,20 @@ static void node_init(uint8_t *raw, uint64_t node_size, bool leaf) {
     st16(raw + 26, 0);
 }
 static uint64_t node_offsets(const bnode_t *node) { return (BEFS_NODE_HEAD + node->key_bytes + 7) & ~7ULL; }
+/* Post-parse bounds validation: reject key/byte counts whose worst-case
+ * layout (key data + index + values) would run past the node buffer.
+ * Everything downstream indexes off these two fields. */
+static bool node_bounds_ok(const bnode_t *node, uint64_t node_size) {
+    if (node->key_bytes > node_size - BEFS_NODE_HEAD) return false;
+    uint64_t off = node_offsets(node);
+    /* count*2 index entries + count*8 values must both fit. */
+    if (off > node_size || node->keys * 10 > node_size - off) return false;
+    return true;
+}
 static bool node_key(const uint8_t *raw, const bnode_t *node, uint64_t index, const uint8_t **key, uint64_t *len) {
     if (index >= node->keys) return false;
     uint64_t off = node_offsets(node);
+    if (off + node->keys * 2 > g_befs.block_size) return false;
     uint64_t end = ld16(raw + off + index * 2);
     uint64_t start = index ? ld16(raw + off + (index - 1) * 2) : 0;
     if (end < start || end > node->key_bytes) return false;
@@ -436,7 +447,9 @@ static bool node_key(const uint8_t *raw, const bnode_t *node, uint64_t index, co
     return true;
 }
 static uint64_t node_value(const uint8_t *raw, const bnode_t *node, uint64_t index) {
-    return ld64(raw + node_offsets(node) + node->keys * 2 + index * 8);
+    uint64_t off = node_offsets(node) + node->keys * 2 + index * 8;
+    if (index >= node->keys || off + 8 > g_befs.block_size) return (uint64_t)BEFS_BTREE_NULL;
+    return ld64(raw + off);
 }
 static int key_cmp(const uint8_t *a, uint64_t alen, const char *b, uint64_t blen) {
     uint64_t n = alen < blen ? alen : blen;
@@ -508,12 +521,12 @@ static int tree_find(const uint8_t *dir_raw, const char *name, uint64_t *value) 
     if (!nlen || nlen > BEFS_MAX_NAME) return -VE_NAMETOOLONG;
     uint64_t node_size, off;
     int e = tree_header(dir_raw, &node_size, &off);
-    if (e) { kprintf("[BEFSDBG] tree_header=%d\n\r", e); return e; }
+    if (e) return e;
     for (uint32_t depth = 0; depth < BEFS_BTREE_DEPTH; depth++) {
         if (node_load(dir_raw, node_size, off, g_befs.node_buf)) return -VE_IO;
         bnode_t n;
         node_parse(g_befs.node_buf, &n);
-        if (n.keys > node_size / 10) return -VE_INVAL;
+        if (!node_bounds_ok(&n, node_size)) return -VE_INVAL;
         bool exact = false;
         int index = node_lower_bound(g_befs.node_buf, &n, name, nlen, &exact);
         if (index < 0) return -VE_INVAL;
@@ -548,7 +561,7 @@ static int tree_read(const uint8_t *dir_raw, uint64_t index, char *name, uint64_
         if (node_load(dir_raw, node_size, off, g_befs.node_buf)) return -VE_IO;
         bnode_t n;
         node_parse(g_befs.node_buf, &n);
-        if (n.keys > node_size / 10) return -VE_INVAL;
+        if (!node_bounds_ok(&n, node_size)) return -VE_INVAL;
         if (index < seen + n.keys) {
             const uint8_t *key; uint64_t klen;
             if (!node_key(g_befs.node_buf, &n, index - seen, &key, &klen)) return -VE_INVAL;
@@ -870,7 +883,7 @@ typedef struct {
     vfs_node_t vfs;
     uint64_t block, parent;
     uint32_t mode;
-    bool used;
+    bool used, unlinked;
 } bfs_node_t;
 static bfs_node_t g_nodes[BEFS_NODE_POOL];
 
@@ -911,6 +924,28 @@ static bfs_node_t *node_load_checked(uint64_t block) {
 
 /* ── VFS operations ──────────────────────────────────────────────────── */
 static uint8_t *inode_stage(void) { return kmalloc(g_befs.block_size); }
+
+/* Final close of an open_count>0 node: if it was unlinked while open, its
+ * storage dies here. open_count in vfs_node_t has already been decremented
+ * by release_file() before this runs. */
+static void befs_release(void *fs, vfs_node_t *node) {
+    (void)fs;
+    bfs_node_t *b = node ? node->private_data : NULL;
+    if (!b || !b->unlinked) return;
+    b->unlinked = false;
+    if (node->open_count) return;              /* other handles still open */
+    uint8_t *raw = inode_stage();
+    if (!raw) return;                          /* ponytail: leak stays leaked on OOM; blocks stay allocated in bitmap */
+    if (!inode_read(b->block, raw)) {
+        stream_release(raw);
+        st32(raw + 24, ld32(raw + 24) & ~BEFS_INODE_IN_USE);
+        inode_write(b->block, raw);
+        free_blocks(b->block, 1);
+    }
+    kfree(raw);
+    b->used = false;
+    b->block = 0;
+}
 
 static vfs_node_t *befs_lookup(void *fs, vfs_node_t *dir, const char *name) {
     (void)fs;
@@ -1060,10 +1095,10 @@ static int dir_unlink(uint64_t dir_block, const char *name, bool want_dir) {
         if (e) goto out;
         bool empty = kids.count == 0;
         dentry_free(&kids);
-        if (!empty) { e = -VE_BUSY; goto out; }
+        if (!empty) { e = -VE_NOTEMPTY; goto out; }
     }
     bfs_node_t *n = node_lookup_slot(child);
-    if (n && n->vfs.open_count) { e = -VE_BUSY; goto out; }
+    bool open_now = n && n->vfs.open_count;
     dentry_t d;
     e = dentry_load(dir_raw, &d);
     if (e) goto out;
@@ -1073,11 +1108,21 @@ static int dir_unlink(uint64_t dir_block, const char *name, bool want_dir) {
     if (e) goto out;
     e = inode_write(dir_block, dir_raw);
     if (e) goto out;
-    e = stream_release(child_raw);
-    st32(child_raw + 24, ld32(child_raw + 24) & ~BEFS_INODE_IN_USE);
-    if (inode_write(child, child_raw) && !e) e = -VE_IO;
-    if (free_blocks(child, 1) && !e) e = -VE_IO;
-    if (n) { n->used = false; n->block = 0; }
+    if (open_now) {
+        /* POSIX: the name disappears now; storage dies at the last close.
+         * The inode stays IN_USE on disk so open handles keep reading and
+         * writing it; befs_release frees everything on the final close. */
+        st32(child_raw + 24, ld32(child_raw + 24) | BEFS_INODE_DELETED);
+        e = inode_write(child, child_raw);
+        if (e) goto out;
+        n->unlinked = true;
+    } else {
+        e = stream_release(child_raw);
+        st32(child_raw + 24, ld32(child_raw + 24) & ~BEFS_INODE_IN_USE);
+        if (inode_write(child, child_raw) && !e) e = -VE_IO;
+        if (free_blocks(child, 1) && !e) e = -VE_IO;
+        if (n) { n->used = false; n->block = 0; n->unlinked = false; }
+    }
 out:
     kfree(dir_raw);
     kfree(child_raw);
@@ -1240,6 +1285,7 @@ static const vfs_ops_t befs_ops = {
     .create = befs_create, .mkdir = befs_mkdir,
     .unlink = befs_unlink, .rmdir = befs_rmdir, .rename = befs_rename,
     .readdir = befs_readdir, .truncate = befs_truncate, .map_data = befs_map_data,
+    .release = befs_release,
     .sync = befs_sync, .destroy = befs_destroy,
     .used_bytes = befs_used_bytes, .capacity_bytes = befs_capacity_bytes,
 };
