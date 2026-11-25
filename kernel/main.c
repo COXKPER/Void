@@ -19,6 +19,7 @@
 #include <void/acpi.h>
 #include <dev/serial_drv.h>
 #include <dev/pci.h>
+#include <dev/display_sync.h>
 #include <dev/virtio_blk.h>
 #include <dev/befs.h>
 #include <dev/tty.h>
@@ -221,6 +222,19 @@ void NO_RETURN kernel_main(void) {
     vfs_init_defaults();
     dev_init();
     pci_init();
+    display_sync_init();   /* Bochs DISPI flip or virtio-gpu, else RAM blit */
+    /* The GPU path can only be probed once PCI is up, so adopt its surface
+     * here too; gop_init() re-runs against the new base and keeps the RAM
+     * backbuffer the console has been drawing into. */
+    if (!g_boot.fb && display_sync_framebuffer()) {
+        g_boot.fb = display_sync_framebuffer();
+        gop_init(g_boot.fb);
+        console_init();
+        gop_present();
+        kprintf("[GOP] GPU scanout adopted as framebuffer: %ux%u, pitch %u\n\r",
+                g_boot.fb->width, g_boot.fb->height, g_boot.fb->pitch);
+    }
+    display_sync_selftest();
     virtio_blk_init();
     befs_init();   /* BFS1 volume on /dev/vda, mounted at /mnt/befs */
     serial_drv_register();

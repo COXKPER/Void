@@ -129,13 +129,18 @@ static int modern_request(uint32_t type,uint64_t sector,void *buffer,uint32_t by
     if(g_blk.used->idx==g_blk.last_used){kprintf("[VBLK] timeout type=%u used=%u last=%u\n\r",(uint64_t)type,(uint64_t)g_blk.used->idx,(uint64_t)g_blk.last_used);ret=-VE_IO;}else{__asm__ volatile("mfence":::"memory");uint32_t id=g_blk.used->ring[g_blk.last_used%g_blk.queue_size].id;g_blk.last_used++;if(id!=a||r->status!=BLK_S_OK){kprintf("[VBLK] completion id=%u expected=%u status=%u\n\r",(uint64_t)id,(uint64_t)a,(uint64_t)r->status);ret=-VE_IO;}else if(!write_data&&bytes)for(uint32_t i=0;i<bytes;i++)((uint8_t *)buffer)[i]=g_blk.bounce[i];}
     uint64_t irqf;__asm__ volatile("pushfq; pop %0; cli":"=r"(irqf)::"memory");put_desc(a);if(b!=0xffff)put_desc(b);put_desc(c);g_blk.busy=0;if(irqf&0x200)__asm__ volatile("sti":::"memory");return ret;
 }
+/* The capability walk itself lives in pci.c: virtio-gpu needs the identical
+ * search, and the copy that used to live here compared each capability's
+ * offset against a zeroed BAR table, so it could never find a window. */
 static bool modern_capabilities(void){
-    pci_device_t d={0};d.bus=g_blk.pci_bus;d.slot=g_blk.pci_slot;d.function=g_blk.pci_function;d.header_type=pci_config_read8(d.bus,d.slot,d.function,0x0e);uint8_t cap=pci_config_read8(d.bus,d.slot,d.function,0x34)&~3U;uint64_t seen=0;bool common=false,notify=false,dev=false,isr=false;
-    for(uint32_t h=0;cap&&h<48;h++){if(cap<0x40||cap>0xfc||(cap&3))return false;uint32_t bit=cap/4;if(seen&(1ULL<<bit))return false;seen|=1ULL<<bit;
-        if(pci_config_read8(d.bus,d.slot,d.function,cap)==PCI_CAP_VENDOR){uint8_t len=pci_config_read8(d.bus,d.slot,d.function,cap+2),kind=pci_config_read8(d.bus,d.slot,d.function,cap+3),bar=pci_config_read8(d.bus,d.slot,d.function,cap+4);uint32_t off=(uint32_t)pci_config_read32(d.bus,d.slot,d.function,cap+8),size=(uint32_t)pci_config_read32(d.bus,d.slot,d.function,cap+12);uint8_t need=kind==VIRTIO_CAP_COMMON?56:kind==VIRTIO_CAP_NOTIFY?2:kind==VIRTIO_CAP_DEVICE?8:kind==VIRTIO_CAP_ISR?1:0;if(need&&len>=16&&bar<6&&size>=need&&off<=d.bar[bar].size&&size<=d.bar[bar].size-off){uint64_t va,bs;if(pci_map_bar(&d,bar,&va,&bs)&&off<=bs&&size<=bs-off){if(kind==VIRTIO_CAP_COMMON){g_blk.common=(volatile uint8_t *)(uintptr_t)(va+off);common=true;}else if(kind==VIRTIO_CAP_NOTIFY&&len>=20){g_blk.notify=(volatile uint8_t *)(uintptr_t)(va+off);g_blk.notify_mult=pci_config_read32(d.bus,d.slot,d.function,cap+16);notify=true;}else if(kind==VIRTIO_CAP_DEVICE){g_blk.device_cfg=(volatile uint8_t *)(uintptr_t)(va+off);dev=true;}else if(kind==VIRTIO_CAP_ISR){g_blk.isr=(volatile uint8_t *)(uintptr_t)(va+off);isr=true;}}}}
-        cap=pci_config_read8(d.bus,d.slot,d.function,cap+1)&~3U;
-    }
-    return common&&notify&&dev&&isr;
+    pci_device_t d={0};d.bus=g_blk.pci_bus;d.slot=g_blk.pci_slot;d.function=g_blk.pci_function;
+    d.header_type=pci_config_read8(d.bus,d.slot,d.function,0x0e);
+    if(!pci_decode_bars(&d))return false;
+    pci_virtio_caps_t caps;
+    if(!pci_virtio_locate(&d,&caps)||!caps.device_cfg)return false;
+    g_blk.common=caps.common;g_blk.notify=caps.notify;g_blk.notify_mult=caps.notify_mult;
+    g_blk.device_cfg=caps.device_cfg;g_blk.isr=caps.isr;
+    return true;
 }
 static int legacy_request(uint32_t type,uint64_t sector,void *buffer,uint32_t bytes,bool write_data){
     if(!g_blk.ready)return -VE_IO;

@@ -162,6 +162,10 @@ int main(void) {
     }
 
     const char *manifest = is_test ? "/etc/test.conf" : "/etc/boot.conf";
+    /* crash=1 selects the manifest whose only oneshot is the intentional
+     * panic trigger, so a normal boot (and the whole regression suite) can
+     * never be aborted by it. */
+    if (strcontains(cmdline, "crash=1")) manifest = "/etc/crash.conf";
     say("[init] Loading manifest ");
     say(manifest);
     say("\r\n");

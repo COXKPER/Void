@@ -116,6 +116,20 @@ build/voidos-test.iso: $(KERNEL) build/voidos-test.initrd
 	@cp limine/BOOTX64.EFI limine/BOOTIA32.EFI build/test_iso_root/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J -b boot/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table --efi-boot boot/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label build/test_iso_root -o $@
 
+# Same image as the test ISO with `crash=1` on the kernel cmdline, so init
+# boots /etc/crash.conf and the intentional-panic oneshot runs.  Rewriting the
+# limine.conf inside an existing ISO with xorriso drops the El Torito boot
+# record and yields an image QEMU will not boot, hence a full rebuild here.
+build/voidos-crash.iso: $(KERNEL) build/voidos-test.initrd
+	@rm -rf build/crash_iso_root
+	@mkdir -p build/crash_iso_root/boot build/crash_iso_root/EFI/BOOT
+	@cp $(KERNEL) build/crash_iso_root/boot/voidos.elf
+	@cp build/voidos-test.initrd build/crash_iso_root/boot/initrd.cpio
+	@cp scripts/limine-crash.conf build/crash_iso_root/boot/limine.conf
+	@cp limine/limine-bios.sys limine/limine-bios-cd.bin limine/limine-uefi-cd.bin build/crash_iso_root/boot/
+	@cp limine/BOOTX64.EFI limine/BOOTIA32.EFI build/crash_iso_root/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J -b boot/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table --efi-boot boot/limine-uefi-cd.bin -efi-boot-part --efi-boot-image --protective-msdos-label build/crash_iso_root -o $@
+
 test-initrd: build/voidos-test.initrd
 
 initrd: build/voidos.initrd

@@ -25,7 +25,12 @@ void gop_selftest(void) {
     result("fill interior rectangle", pixels[5] == 0xabcdef && pixels[10] == 0xabcdef && pixels[4] == 0);
     fb.pitch = 1;
     result("reject malformed pitch", !gop_init(&fb) && !gop_available());
-    result("restore boot framebuffer", gop_init(g_boot.fb));
+    /* Restore whatever the boot context actually has - and with no firmware
+     * framebuffer that means leaving the driver *uninitialised*.  Reporting
+     * PASS without resetting it would leave `ready` bound to the 4x4 test
+     * descriptor above, and gop_info() would then hand display_sync a phantom
+     * "firmware framebuffer" that stops the GPU path from ever being taken. */
+    result("restore boot framebuffer", gop_init(g_boot.fb) == (g_boot.fb != NULL));
 
     uint16_t rgb565[4] = {0};
     fb = (boot_fb_t){ .base = rgb565, .width = 2, .height = 2, .pitch = 4,
@@ -51,5 +56,10 @@ void gop_selftest(void) {
         .green_mask_size = 10, .green_mask_shift = 10, .blue_mask_size = 10, .blue_mask_shift = 0 };
     colors_ok = colors_ok && gop_pack_rgb(&format, 0xffffff) == 0x3fffffff;
     result("full-spectrum RGB/BGR/XRGB packing", colors_ok);
-    result("restore boot framebuffer", gop_init(g_boot.fb));
+    /* Restore whatever the boot context actually has - and with no firmware
+     * framebuffer that means leaving the driver *uninitialised*.  Reporting
+     * PASS without resetting it would leave `ready` bound to the 4x4 test
+     * descriptor above, and gop_info() would then hand display_sync a phantom
+     * "firmware framebuffer" that stops the GPU path from ever being taken. */
+    result("restore boot framebuffer", gop_init(g_boot.fb) == (g_boot.fb != NULL));
 }

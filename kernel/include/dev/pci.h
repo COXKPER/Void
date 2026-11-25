@@ -22,5 +22,15 @@ uint16_t pci_config_read16(uint8_t bus,uint8_t slot,uint8_t function,uint8_t off
 bool pci_map_bar(const pci_device_t *device,uint8_t bar,uint64_t *virtual_base,uint64_t *size);
 bool pci_device_enable(const pci_device_t *device,bool io,bool memory,bool bus_master);
 bool pci_find_vendor_cap(const pci_device_t *device,uint8_t cap_id,uint8_t *offset);
+/* virtio 1.0 capability windows, mapped and ready to use.  A field stays NULL
+ * when the device does not expose that structure. */
+typedef struct {
+    volatile uint8_t *common, *notify, *device_cfg, *isr;
+    uint32_t notify_mult;
+} pci_virtio_caps_t;
+/* Walk the vendor-capability list of a virtio device and map every structure
+ * it advertises.  Returns true when the common and notify windows were found
+ * (the two that a split virtqueue cannot work without). */
+bool pci_virtio_locate(const pci_device_t *device, pci_virtio_caps_t *out);
 void pci_init(void);
 #endif

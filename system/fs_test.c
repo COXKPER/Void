@@ -132,7 +132,23 @@ int main(void){
             check("befs big unlink", sys_unlink("/mnt/befs/stress_big")==0);
         }
 
-        /* 3. >32-entry directory forces B+tree node splits; enumerate back. */
+        /* 3. >32-entry directory forces B+tree node splits; enumerate back.
+         * /mnt/befs is a persistent volume, so a run that was killed mid-test
+         * leaves its directory (and files) behind: clear those first, or the
+         * mkdir below fails on the second boot and the suite is not repeatable.
+         * ponytail: 40 fixed names, so the sweep is exact - a general
+         * "empty this directory" helper is only needed when the count varies. */
+        {
+            char left[64];
+            for (int i=0;i<40;i++) {
+                unsigned long z=0; const char *pre="/mnt/befs/stress_dir/f";
+                while(pre[z]){left[z]=pre[z];z++;}
+                if(i>=10)left[z++]=(char)('0'+i/10);
+                left[z++]=(char)('0'+i%10);left[z]=0;
+                (void)sys_unlink(left);
+            }
+            (void)sys_rmdir("/mnt/befs/stress_dir");
+        }
         check("befs split mkdir", sys_mkdir("/mnt/befs/stress_dir")==0);
         int splits_ok = 1;
         char nbuf[64];

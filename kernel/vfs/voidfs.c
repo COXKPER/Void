@@ -270,7 +270,9 @@ static int64_t voidfs_readdir(void *fs, vfs_node_t *node, uint64_t index, char *
     (void)fs; voidfs_node_t *d = node ? node->private_data : NULL; if (!d || d->vfs.kind != VFS_KIND_DIR) return -VE_NOTDIR;
     uint64_t i = 0;
     for (voidfs_node_t *c = d->child; c; c = c->sibling) {
-        if (kstreq(d->name, "etc") && (kstreq(c->name, "boot.conf") || kstreq(c->name, "test.conf"))) continue;
+        /* Boot manifests are internal plumbing, not user-visible files. */
+        if (kstreq(d->name, "etc") && (kstreq(c->name, "boot.conf") ||
+            kstreq(c->name, "test.conf") || kstreq(c->name, "crash.conf"))) continue;
         if (i++ != index) continue;
         uint64_t len = vfs_strlen(c->name); if (len + 1 > cap) return -VE_NAMETOOLONG;
         for (uint64_t j = 0; j <= len; j++) name[j] = c->name[j];
@@ -305,8 +307,15 @@ void voidfs_init(void) {
     NODE(root,VFS_KIND_REG,"hello.txt",hello,sizeof(hello)-1); NODE(root,VFS_KIND_REG,"test.txt",test,sizeof(test)-1); NODE(etc,VFS_KIND_REG,"version.txt",ver,sizeof(ver)-1);
     static const char bootconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"boot.conf",bootconf,sizeof(bootconf)-1);
-    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/sysrq_crash.elf\noneshot /boot/multidso_test.elf\nrespawn /boot/simshell.elf\n";
+    /* sysrq_crash is deliberately NOT in this manifest: it panics the kernel on
+     * purpose, so a manifest that ran it could never reach the shell (and would
+     * hide every suite queued behind it).  tools/test_sysrq.py launches it. */
+    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"test.conf",testconf,sizeof(testconf)-1);
+    /* The intentional-panic oneshot lives in its own manifest so the boot
+     * suite can reach the shell and tools/test_sysrq.py can request it. */
+    static const char crashconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/sysrq_crash.elf\nrespawn /boot/simshell.elf\n";
+    NODE(etc,VFS_KIND_REG,"crash.conf",crashconf,sizeof(crashconf)-1);
 #undef NODE
 #undef SPECIAL
     kprintf("[VFS] embedded tree ready: hello.txt, test.txt, etc/\n\r");

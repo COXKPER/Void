@@ -59,7 +59,13 @@ bool pci_decode_bars(pci_device_t *d){
         pci_config_write32(d->bus,d->slot,d->function,off,0xffffffffU);if(type==2)pci_config_write32(d->bus,d->slot,d->function,(uint8_t)(off+4),0xffffffffU);
         uint32_t mask_lo=pci_config_read32(d->bus,d->slot,d->function,off);if(type==2)mask_hi=pci_config_read32(d->bus,d->slot,d->function,(uint8_t)(off+4));
         pci_config_write32(d->bus,d->slot,d->function,off,original);if(type==2)pci_config_write32(d->bus,d->slot,d->function,(uint8_t)(off+4),orig_hi);
-        uint64_t mask=((uint64_t)mask_hi<<32)|(mask_lo&~0xfULL);if(mask){d->bar[i].size=~mask+1ULL;if((d->bar[i].size&(d->bar[i].size-1))!=0)return false;}if(type==2)i++;
+        /* The size is the two's complement of the mask *in the BAR's own
+         * width*: a 32-bit BAR with mask 0xfffff000 is 4 KiB, but ~mask in
+         * 64-bit arithmetic yields 0xffffffff00001000 and would be rejected
+         * as non-power-of-two, silently aborting the whole decode. */
+        if(type==2){uint64_t mask=((uint64_t)mask_hi<<32)|(mask_lo&~0xfULL);if(mask){d->bar[i].size=~mask+1ULL;if(d->bar[i].size&(d->bar[i].size-1))return false;}}
+        else{uint32_t m32=mask_lo&~0xfU;if(m32){d->bar[i].size=(uint64_t)(uint32_t)(~m32+1U);if(d->bar[i].size&(d->bar[i].size-1))return false;}}
+        if(type==2)i++;
     }
     return true;
 }
@@ -110,4 +116,59 @@ bool pci_enable_device(const pci_device_t *d,bool io,bool memory,bool bus_master
     if(bus_master)cmd|=PCI_COMMAND_MASTER;
     pci_config_write32(d->bus,d->slot,d->function,4,(old&0xffff0000U)|cmd);
     uint16_t got=read16(d->bus,d->slot,d->function,4);return (!io||(got&PCI_COMMAND_IO))&&(!memory||(got&PCI_COMMAND_MEMORY))&&(!bus_master||(got&PCI_COMMAND_MASTER));
+}
+
+/* ── virtio 1.0 capability windows ────────────────────────────────────────
+ * A modern virtio device puts its register files wherever it likes and
+ * describes them with PCI vendor capabilities 0x09.  Each one names a BAR, a
+ * byte offset inside it, and a length.  virtio_blk and virtio-gpu both need
+ * exactly this walk, so it lives here once instead of twice (the previous
+ * per-driver copies compared offsets against a locally zeroed BAR table and
+ * could therefore never succeed). */
+#define VIRTIO_PCI_CAP_VENDOR 0x09
+#define VIRTIO_CAP_COMMON 1
+#define VIRTIO_CAP_NOTIFY 2
+#define VIRTIO_CAP_ISR    3
+#define VIRTIO_CAP_DEVICE 4
+
+bool pci_virtio_locate(const pci_device_t *device, pci_virtio_caps_t *out) {
+    if (!device || !out) return false;
+    *out = (pci_virtio_caps_t){0};
+    if (!(pci_config_read16(device->bus, device->slot, device->function, 6) & 0x10))
+        return false;   /* no capability list */
+    uint8_t cap = pci_config_read8(device->bus, device->slot, device->function, 0x34) & ~3U;
+    uint64_t seen = 0;
+    for (uint32_t hops = 0; cap && hops < 48; hops++) {
+        if (cap < 0x40 || cap > 0xfc || (cap & 3)) return false;
+        uint64_t bit = cap / 4;
+        if (seen & (1ULL << bit)) return false;   /* cyclic list */
+        seen |= 1ULL << bit;
+        if (pci_config_read8(device->bus, device->slot, device->function, cap) == VIRTIO_PCI_CAP_VENDOR) {
+            uint8_t len = pci_config_read8(device->bus, device->slot, device->function, cap + 2);
+            uint8_t kind = pci_config_read8(device->bus, device->slot, device->function, cap + 3);
+            uint8_t bar = pci_config_read8(device->bus, device->slot, device->function, cap + 4);
+            uint32_t off = pci_config_read32(device->bus, device->slot, device->function, cap + 8);
+            uint32_t size = pci_config_read32(device->bus, device->slot, device->function, cap + 12);
+            uint32_t need = kind == VIRTIO_CAP_COMMON ? 56 : kind == VIRTIO_CAP_NOTIFY ? 2
+                          : kind == VIRTIO_CAP_DEVICE ? 8 : kind == VIRTIO_CAP_ISR ? 1 : 0;
+            if (need && len >= 16 && bar < PCI_MAX_BARS && size >= need &&
+                device->bar[bar].size && off <= device->bar[bar].size &&
+                size <= device->bar[bar].size - off) {
+                uint64_t va = 0, mapped = 0;
+                if (pci_map_bar(device, bar, &va, &mapped) &&
+                    off <= mapped && size <= mapped - off) {
+                    volatile uint8_t *win = (volatile uint8_t *)(uintptr_t)(va + off);
+                    if (kind == VIRTIO_CAP_COMMON) out->common = win;
+                    else if (kind == VIRTIO_CAP_NOTIFY && len >= 20) {
+                        out->notify = win;
+                        out->notify_mult = pci_config_read32(device->bus, device->slot,
+                                                            device->function, cap + 16);
+                    } else if (kind == VIRTIO_CAP_DEVICE) out->device_cfg = win;
+                    else if (kind == VIRTIO_CAP_ISR) out->isr = win;
+                }
+            }
+        }
+        cap = pci_config_read8(device->bus, device->slot, device->function, cap + 1) & ~3U;
+    }
+    return out->common && out->notify;
 }

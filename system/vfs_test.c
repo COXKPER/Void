@@ -106,14 +106,13 @@ int main(void) {
     check("open dir", 8, dfd, ">=3", dfd >= 3);
     if (dfd >= 3) {
         char entry[64];
+        /* etc/ exposes exactly one name: version.txt (11 chars).  The boot
+         * manifests are deliberately hidden from readdir, so a second entry
+         * here means an internal file leaked into the user-visible tree. */
         long r1 = sys_readdir(dfd, entry);
         long r2 = sys_readdir(dfd, entry);
-        long r3 = sys_readdir(dfd, entry);
-        /* etc/ has one child: version.txt.  First readdir must see it, the
-         * second must hit EOF (0).  (r1 or r2 ordering doesn't matter.) */
-        int ok = (r1 == 11 || r2 == 11) && (r1 == 0 || r2 == 0);
-        check("readdir etc", 11, r1, "11", ok);
-        check("readdir end", 11, r3, "0", r3 == 0);
+        check("readdir etc", 11, r1, "11", r1 == 11);
+        check("readdir end", 11, r2, "0", r2 == 0);
     }
 
     /* readdir on a regular-file fd → -ENOTDIR (-20) */

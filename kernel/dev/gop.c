@@ -4,6 +4,7 @@
  * request/map a runtime-services table or perform SetVirtualAddressMap.
  * GOP's linear framebuffer has no vblank/page-flip controls. */
 #include <dev/gop.h>
+#include <dev/display_sync.h>
 #include <mm/kheap.h>
 
 static boot_fb_t device;
@@ -15,7 +16,9 @@ static bool dirty;
 static uint64_t dirty_x0, dirty_y0, dirty_x1, dirty_y1;
 
 static void mark_dirty(uint64_t x, uint64_t y, uint64_t width, uint64_t height) {
-    if (!backbuffer || draw_base != backbuffer || !width || !height) return;
+    /* Damage is tracked for every presentation mode: the DISPI flip uses it to
+     * bound the VRAM blit, the virtio-gpu path to bound its host transfer. */
+    if (!ready || !width || !height) return;
     uint64_t x1 = width > device.width - x ? device.width : x + width;
     uint64_t y1 = height > device.height - y ? device.height : y + height;
     if (!dirty) { dirty_x0 = x; dirty_y0 = y; dirty_x1 = x1; dirty_y1 = y1; dirty = true; }
@@ -88,19 +91,44 @@ bool gop_enable_backbuffer(void) {
 }
 
 void gop_present(void) {
-    if (!ready || !backbuffer || draw_base != backbuffer || !dirty) return;
+    if (!ready) return;
+    /* When the display controller samples our own draw buffer (virtio-gpu),
+     * there is no VRAM to fill and no RAM backbuffer to track: every present
+     * is just the host transfer+flush of what was drawn in place. */
+    if (display_sync_copies_frame()) {
+        if (!dirty) return;
+        display_sync_present(NULL, device.base, dirty_x0, dirty_y0, dirty_x1, dirty_y1,
+                             device.pitch, device.bpp);
+        dirty = false;
+        return;
+    }
+    if (!backbuffer || draw_base != backbuffer || !dirty) return;
     uint64_t bytes_pp = device.bpp == 24 ? 3 : 4;
     uint64_t row_bytes = (dirty_x1 - dirty_x0) * bytes_pp;
-    for (uint64_t y = dirty_y0; y < dirty_y1; ++y) {
-        const uint8_t *src = backbuffer + y * device.pitch + dirty_x0 * bytes_pp;
-        volatile uint8_t *dst = (volatile uint8_t *)scanout_base + y * device.pitch + dirty_x0 * bytes_pp;
-        uint64_t i = 0;
-        for (; i + 8 <= row_bytes; i += 8)
-            *(volatile uint64_t *)(dst + i) = *(const uint64_t *)(src + i);
-        for (; i < row_bytes; ++i) dst[i] = src[i];
+    /* Every dirty row must reach *both* VRAM pages: a flip alternately shows
+     * each one, so writing only the page that is about to be displayed leaves
+     * the other one a frame stale, and its next appearance misses whatever was
+     * drawn in between (a typed character, a scrolled line).  Without a
+     * double buffer there is a single page and this is one pass. */
+    uint32_t pages = display_sync_page_bytes() ? 2u : 1u;
+    for (uint32_t page = 0; page < pages; page++) {
+        void *target = scanout_base;
+        if (display_sync_page_bytes()) target = display_sync_page_target(scanout_base, page);
+        for (uint64_t y = dirty_y0; y < dirty_y1; ++y) {
+            const uint8_t *src = backbuffer + y * device.pitch + dirty_x0 * bytes_pp;
+            volatile uint8_t *dst = (volatile uint8_t *)target + y * device.pitch + dirty_x0 * bytes_pp;
+            uint64_t i = 0;
+            for (; i + 8 <= row_bytes; i += 8)
+                *(volatile uint64_t *)(dst + i) = *(const uint64_t *)(src + i);
+            for (; i < row_bytes; ++i) dst[i] = src[i];
+        }
     }
     __asm__ volatile ("sfence" : : : "memory");
     dirty = false;
+    /* Flip (DISPI) or transfer+flush (virtio-gpu).  Falls through silently when
+     * neither controller is usable: the RAM blit above is already on screen. */
+    if (display_sync_available()) display_sync_present(backbuffer, scanout_base,
+        dirty_x0, dirty_y0, dirty_x1, dirty_y1, device.pitch, device.bpp);
 }
 
 uint32_t gop_pack_rgb(const boot_fb_t *format, uint32_t rgb) {

@@ -604,23 +604,44 @@ static int dentry_load(const uint8_t *dir_raw, dentry_t *d) {
     d->lens = kmalloc(sizeof(uint64_t) * BEFS_DIR_MAX_ENTRIES);
     d->vals = kmalloc(sizeof(uint64_t) * BEFS_DIR_MAX_ENTRIES);
     if (!d->keys || !d->lens || !d->vals) { dentry_free(d); return -VE_NOMEM; }
-    for (uint64_t i = 0;; i++) {
-        char name[BEFS_MAX_NAME + 1];
-        uint64_t value = 0;
-        int r = tree_read(dir_raw, i, name, sizeof(name), &value);
-        if (r < 0) { dentry_free(d); return r; }
-        if (!r) return 0;
-        uint64_t len = (uint64_t)r;
-        if (d->count >= BEFS_DIR_MAX_ENTRIES || d->bytes + len > BEFS_DIR_MAX_KEYBYTES) {
-            dentry_free(d);
-            return -VE_SPACE;
-        }
-        bcopy(d->keys + d->bytes, name, len);
-        d->lens[d->count] = len;
-        d->vals[d->count] = value;
-        d->bytes += len;
-        d->count++;
+    uint64_t node_size, off;
+    int e = tree_header(dir_raw, &node_size, &off);
+    if (e) { dentry_free(d); return e; }
+    /* Descend once to the leftmost leaf, then follow the right links: one node
+     * load per node instead of one tree_read() per entry (which restarts at
+     * the root and re-walks the whole chain, i.e. quadratic on 40+ entries). */
+    for (uint32_t depth = 0; depth < BEFS_BTREE_DEPTH; depth++) {
+        if (node_load(dir_raw, node_size, off, g_befs.node_buf)) { dentry_free(d); return -VE_IO; }
+        bnode_t n;
+        node_parse(g_befs.node_buf, &n);
+        if (!node_bounds_ok(&n, node_size)) { dentry_free(d); return -VE_INVAL; }
+        if (n.overflow == (uint64_t)BEFS_BTREE_NULL) break;
+        off = n.keys ? node_value(g_befs.node_buf, &n, 0) : n.overflow;
+        if (off == (uint64_t)BEFS_BTREE_NULL) return 0;
     }
+    for (uint32_t hop = 0; hop < 65536; hop++) {
+        if (node_load(dir_raw, node_size, off, g_befs.node_buf)) { dentry_free(d); return -VE_IO; }
+        bnode_t n;
+        node_parse(g_befs.node_buf, &n);
+        if (!node_bounds_ok(&n, node_size)) { dentry_free(d); return -VE_INVAL; }
+        for (uint64_t k = 0; k < n.keys; k++) {
+            const uint8_t *key; uint64_t klen;
+            if (!node_key(g_befs.node_buf, &n, k, &key, &klen)) { dentry_free(d); return -VE_INVAL; }
+            if (d->count >= BEFS_DIR_MAX_ENTRIES || d->bytes + klen > BEFS_DIR_MAX_KEYBYTES) {
+                dentry_free(d);
+                return -VE_SPACE;
+            }
+            bcopy(d->keys + d->bytes, key, klen);
+            d->lens[d->count] = klen;
+            d->vals[d->count] = node_value(g_befs.node_buf, &n, k);
+            d->bytes += klen;
+            d->count++;
+        }
+        if (n.right == (uint64_t)BEFS_BTREE_NULL) return 0;
+        off = n.right;
+    }
+    dentry_free(d);
+    return -VE_INVAL;
 }
 static int dentry_insert(dentry_t *d, const char *name, uint64_t value) {
     uint64_t len = slen(name);

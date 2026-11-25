@@ -5,9 +5,11 @@ Phase 1: the sysrq_test.elf oneshot exercises 'm', 't', 's', the rejection
 paths, and the /proc/sysrq-trigger alias; we require its [SYSRQ] PASS verdict
 and the observable dump lines it triggers.
 
-Phase 2: the sysrq_crash.elf oneshot writes 'c' to /proc/sysrq, which must
-kpanic with a full register snapshot and stack walk; we require the panic
-banner, the SysRq message, a 16-digit RIP, and the stack trace on COM1.
+Phase 2: a second boot with crash=1 selects /etc/crash.conf, whose oneshot
+writes 'c' to /proc/sysrq; the kernel must kpanic with a full register snapshot
+and stack walk.  We require the panic banner, the SysRq message, a 16-digit RIP,
+and the stack trace on COM1.  (The crash oneshot is kept out of the normal test
+manifest so the suite can reach the shell.)
 
 Usage: python3 tools/test_sysrq.py [--iso build/voidos-test.iso] [--disk build/befs_disk.img]
 Exit: 0 on PASS, 1 otherwise.
@@ -23,7 +25,7 @@ import time
 VERDICT = re.compile(r"\[SYSRQ\] (PASS|FAIL)")
 
 
-def boot(iso, disk, wait, extra_cmdline=None):
+def boot(iso, disk, wait):
     """Run one QEMU boot; return the serial log text."""
     log = tempfile.NamedTemporaryFile(suffix=".log", delete=False).name
     out = open(log, "w+")
@@ -64,11 +66,16 @@ def boot(iso, disk, wait, extra_cmdline=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default="build/voidos-test.iso")
+    ap.add_argument("--crash-iso", default="build/voidos-crash.iso")
     ap.add_argument("--disk", default="build/befs_disk.img")
-    ap.add_argument("--wait", type=int, default=120)
+    # The suite early-exits the moment a verdict appears, so a generous cap costs
+    # nothing on success.  It only has to outlast the whole manifest on TCG,
+    # where the BeFS stress tests alone run for minutes.
+    ap.add_argument("--wait", type=int, default=600)
     args = ap.parse_args()
-    if not os.path.exists(args.iso):
-        sys.exit("missing %s (run make first)" % args.iso)
+    for path in (args.iso, args.crash_iso):
+        if not os.path.exists(path):
+            sys.exit("missing %s (run make build/voidos-test.iso build/voidos-crash.iso)" % path)
 
     failures = 0
 
@@ -93,8 +100,12 @@ def main():
         print("FAIL: sysrq_test verdict FAIL")
         failures += 1
 
-    # ── phase 2: fatal 'c' trigger via the manifest's crash oneshot ────
-    text2 = boot(args.iso, args.disk, args.wait)
+    # ── phase 2: fatal 'c' trigger via the crash manifest's oneshot ────
+    # build/voidos-crash.iso is the same kernel+initrd with `crash=1` on the
+    # cmdline, so init selects /etc/crash.conf.  Patching limine.conf inside an
+    # existing ISO with xorriso drops the El Torito boot record, so the image is
+    # built from scratch by the Makefile target instead.
+    text2 = boot(args.crash_iso, args.disk, args.wait)
     if "KERNEL PANIC" not in text2:
         print("FAIL: phase2 panic banner missing on COM1")
         failures += 1
