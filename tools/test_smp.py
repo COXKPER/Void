@@ -44,7 +44,9 @@ def main():
     ap.add_argument("--iso", default="build/voidos-test.iso")
     ap.add_argument("--disk", default="build/befs_disk.img")
     ap.add_argument("--cpus", type=int, default=4)
-    ap.add_argument("--wait", type=int, default=45)
+    ap.add_argument("--wait", type=int, default=300,
+                    help="seconds to wait for the suite; 4 vCPUs under TCG "
+                         "are much slower than one, so allow a real budget")
     a = ap.parse_args()
     text = boot(a.iso, a.disk, a.cpus, a.wait)
     for line in text.splitlines():

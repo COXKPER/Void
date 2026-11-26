@@ -54,8 +54,7 @@ void boot_init(void) {
                 if (!c) continue;
                 cpus[i].processor_id = c->processor_id;
                 cpus[i].lapic_id = c->lapic_id;
-                cpus[i].goto_address = (void (*)(void *))c->goto_address;
-                cpus[i].info = c;
+                cpus[i].info = (boot_mp_info_t *)c;
             }
             g_boot.cpus = cpus;
             g_boot.cpu_count = r->cpu_count;

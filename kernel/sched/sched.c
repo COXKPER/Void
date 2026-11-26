@@ -15,6 +15,7 @@
 #include <mm/vmm.h>
 #include <mm/kheap.h>
 #include <arch/x86_64/gdt.h>
+#include <arch/x86_64/cpu.h>
 #include <dev/serial.h>
 #include <dev/console.h>
 #include <syscall/syscall.h>
@@ -181,6 +182,12 @@ static thread_t *pick_next(void) {
 /* ── sched_tick — called from timer IRQ, returns new frame ───────────── */
 isr_frame_t *sched_tick(isr_frame_t *frame) {
     if (!scheduler_active) return frame;
+
+    /* The scheduler's `current` and run queue are global (single-CPU).  A
+     * timer IRQ taken on an AP must not touch them: it would park the BSP's
+     * thread on the AP's stack.  APs keep their LAPIC timer masked, so this
+     * is the belt to that braces. */
+    if (this_cpu() != cpu_local_get(0)) return frame;
 
     /* Save current thread's RSP (points to its isr_frame_t on its stack).
      * Validate the frame we are about to park: a pointer below the stack

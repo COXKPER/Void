@@ -48,11 +48,21 @@ typedef struct {
     const char *cmdline;    /* module command line               */
 } boot_module_t;
 
+/* Limine MP info, as far as the kernel needs it.  The BSP starts an AP by
+ * writing its entry point into goto_address; Limine zero-initialises it and
+ * the AP spins until it becomes non-zero. */
 typedef struct {
     uint32_t processor_id;
     uint32_t lapic_id;
-    void (*goto_address)(void *info);
-    void *info;
+    uint64_t reserved;
+    void (*volatile goto_address)(void *info);
+    uint64_t extra_argument;
+} boot_mp_info_t;
+
+typedef struct {
+    uint32_t processor_id;
+    uint32_t lapic_id;
+    boot_mp_info_t *info;
 } boot_cpu_t;
 
 /* ── aggregate boot context ───────────────────────────────────────────── */

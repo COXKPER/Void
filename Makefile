@@ -54,7 +54,7 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-font test-simshell test-rtc test-blk test-befs test-smp iso userland system initrd test-initrd
+.PHONY: all clean run run-uefi check-fb check-fb-gpu check-font test-simshell test-rtc test-blk test-befs test-smp iso userland system initrd test-initrd
 all: $(ISO)
 
 # ── BeFS test volume ────────────────────────────────────────────────────
@@ -366,6 +366,11 @@ run-uefi: $(ISO) build/befs_disk.img
 # to the serial log: catches glyph/cursor bugs the compiler cannot see.
 check-fb: build/voidos-test.iso build/befs_disk.img
 	python3 tools/check_fb.py --iso build/voidos-test.iso --wait 30 --disk build/befs_disk.img
+
+# Same pixel check on the virtio-gpu 2D path: no VGA adapter, no firmware
+# framebuffer, so the GPU resource is the only scanout the kernel can adopt.
+check-fb-gpu: build/voidos-test.iso build/befs_disk.img
+	python3 tools/check_fb.py --iso build/voidos-test.iso --wait 30 --disk build/befs_disk.img --gpu
 
 test-rtc:
 	$(CC) -std=c2x -Wall -Wextra -Ikernel/include tools/test_rtc.c kernel/dev/rtc.c -o build/test_rtc

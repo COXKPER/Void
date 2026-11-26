@@ -34,12 +34,16 @@ def load_font():
     return glyphs
 
 
-def run_qemu(iso, wait, disk):
+def run_qemu(iso, wait, disk, gpu=False):
     shot = tempfile.NamedTemporaryFile(suffix=".ppm", delete=False).name
     log = tempfile.NamedTemporaryFile(suffix=".log", delete=False).name
     cmd = ["qemu-system-x86_64", "-M", "q35", "-m", "256M", "-cdrom", iso,
            "-no-reboot", "-boot", "d", "-display", "none",
            "-serial", "file:" + log, "-monitor", "stdio"]
+    if gpu:
+        # No firmware framebuffer and no VGA adapter: the only scanout is the
+        # virtio-gpu resource, so the kernel must adopt it as g_boot.fb.
+        cmd[1:1] = ["-device", "virtio-gpu-pci", "-vga", "none"]
     # The test manifest includes fs_test, which asserts that /mnt/befs is
     # mounted; attach the volume so the plain `make check-fb` boot is the
     # same machine `make run` boots rather than a degraded one.
@@ -116,16 +120,21 @@ def main():
     ap.add_argument("--iso", default="build/voidos.iso")
     ap.add_argument("--wait", type=int, default=20)
     ap.add_argument("--disk", default="build/befs_disk.img")
+    ap.add_argument("--gpu", action="store_true",
+                    help="boot with virtio-gpu-pci and no VGA adapter")
     args = ap.parse_args()
     if not os.path.exists(args.iso):
         sys.exit("missing %s (run make iso first)" % args.iso)
 
     glyphs = load_font()
-    png_shot, log = run_qemu(args.iso, args.wait, args.disk)
+    png_shot, log = run_qemu(args.iso, args.wait, args.disk, args.gpu)
 
     serial = open(log, encoding="utf8", errors="replace").read().replace("\r", "")
-    if "[GOP] RAM backbuffer enabled" not in serial:
-        print("FAIL: GOP RAM backbuffer was not enabled")
+    # Either the RAM backbuffer blits into firmware VRAM, or the GPU resource
+    # *is* the console surface.  Both must reach this comparison.
+    if "[GOP] RAM backbuffer enabled" not in serial and \
+       "[GOP] GPU scanout adopted as framebuffer" not in serial:
+        print("FAIL: no framebuffer presentation path was enabled")
         return 1
     expected = [l.rstrip() for l in serial.split("\n") if l.strip()]
     width, height, pixels = read_ppm(png_shot)

@@ -116,15 +116,18 @@ int main(void){
             check("befs big sync", sys_sync()==0);
             check("befs big close", sys_close((int)big)==0);
             /* Re-read and verify the pattern survives the indirect runs. */
+            /* Read a whole block per syscall: each read re-walks the inode's
+             * block run, so 64-byte reads cost 64x the virtio round trips. */
+            static char bigbuf[4096];
             big = sys_open("/mnt/befs/stress_big", O_RDONLY);
             int ok = big>=0;
             long got = 0;
             while (ok && got < total) {
-                memset(buf,0,sizeof(buf));
-                long r = sys_read((int)big, buf, sizeof(buf));
+                memset(bigbuf,0,sizeof(bigbuf));
+                long r = sys_read((int)big, bigbuf, sizeof(bigbuf));
                 if (r <= 0) { ok = 0; break; }
                 for (long i=0;i<r;i++)
-                    if (buf[i] != (char)('A'+((got+i)%26))) { ok = 0; break; }
+                    if (bigbuf[i] != (char)('A'+((got+i)%26))) { ok = 0; break; }
                 got += r;
             }
             check("befs big verify indirect", ok && got==total);

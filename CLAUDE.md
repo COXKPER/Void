@@ -30,8 +30,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - **Fallback**: when neither controller is usable every entry point returns false and `gop_present()` keeps the dirty-rect RAM blit, so an unsupported adapter still boots with a correct screen. `display_sync_selftest()` proves the DISPI hidden page is writable and that `Y_OFFSET` follows a flip, or on the GPU path that the scanout backing is writable and a transfer+flush completes.
   - Three details cost a boot each to rediscover and are documented in the driver: VRAM must be enabled **before** `VIRT_WIDTH`/`VIRT_HEIGHT` are written (QEMU only re-encodes the CRTC start address on an enabled card); `XRES`/`YRES`/`BPP` are never rewritten (Limine already set the mode); and `virtio_gpu_display_one` is 24 bytes (rect + enabled/flags), so the naive `{enabled,format,width,height}` layout reports the wrong scanout as active.
   - With a firmware framebuffer present the VGA device owns the visible scanout, so the GPU is deliberately left alone and DISPI is used; the GPU path only engages when Limine hands over no framebuffer.
-- `make check-fb` decodes a monitor screendump back through the kernel font and requires it to match the serial log; it accepts a dump taken mid-glyph and interleaved serial lines, but still requires the screen tail to be near the log tail.
+- `make check-fb` decodes a monitor screendump back through the kernel font and requires it to match the serial log; it accepts a dump taken mid-glyph and interleaved serial lines, but still requires the screen tail to be near the log tail. `make check-fb-gpu` runs the same pixel comparison on the virtio-gpu path (`-vga none`, so the GPU resource is the only scanout and the kernel must adopt it as `g_boot.fb`).
 - Run `make test-rtc` for the host calendar conversion checks. Boot-time Gregorian conversion checks are also emitted by the kernel self-test.
+
+## SMP bring-up
+
+- Starting an AP is a **write**, not a call: Limine zeroes `goto_address` in each `limine_mp_info` and the AP spins on it until the BSP stores an entry point. `smp_init()` writes `ap_entry` into that field; reading it (as the code once did) always sees 0, so every AP is skipped and the machine silently stays uniprocessor. `boot_mp_info_t` in `void/boot.h` mirrors the Limine struct so the BSP owns the field.
+- The scheduler is still single-CPU (`current` and the run queue are global), so an AP must not take timer IRQs: `ap_entry` masks its LAPIC timer and parks in `sti; hlt`, and `sched_tick()` returns early when `this_cpu() != cpu_local_get(0)` as a second line of defence. APs are online and usable for IPIs, but do not run threads until the scheduler grows per-CPU state.
+- `make test-smp` boots 4 vCPUs and requires `online=4` plus `[SMP-TEST] PASS`. Four vCPUs under TCG are much slower than one, so the harness waits up to 300 s (a 45 s budget reports a false failure).
 
 ## Graphics Driver
 
