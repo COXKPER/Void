@@ -27,7 +27,7 @@ override ASMFLAGS := -f elf64 -g
 override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 	-ffreestanding -fno-stack-protector -fno-stack-check -fno-pic -fno-pie \
 	-mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
-	-m64 -march=x86-64 -Isystem/include
+	-m64 -march=x86-64 -Isystem/include -MMD -MP
 
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
@@ -255,6 +255,9 @@ build/system/mmap_test.c.o: system/mmap_test.c
 	@mkdir -p $(dir $@)
 	$(CC) $(UCFLAGS) -c $< -o $@
 
+build/system/mmap_test.elf: build/system/mmap_test.c.o build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
+
 build/system/smp_test.c.o: system/smp_test.c
 	@mkdir -p $(dir $@)
 	$(CC) $(UCFLAGS) -c $< -o $@
@@ -332,7 +335,7 @@ build/kernel/elf/elf_blobs.asm.o: $(UELF)
 
 build/%.c.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 build/%.asm.o: %.asm
 	@mkdir -p $(dir $@)
@@ -340,6 +343,13 @@ build/%.asm.o: %.asm
 
 $(KERNEL): $(OBJ) kernel/linker.ld
 	$(LD) $(LDFLAGS) $(OBJ) -o $@
+
+# Header dependencies.  Without these a struct change in a header leaves stale
+# objects compiled against the old layout: cpu_local_t grew, cpu.c.o was never
+# rebuilt, and g_cpus[] kept its old stride so every per-CPU field read back
+# the neighbour's.  -MP stops a deleted header from breaking the build.
+-include $(OBJ:.o=.d)
+-include $(wildcard build/system/*.d build/system/libc/*.d)
 
 $(ISO): $(KERNEL) build/voidos.initrd
 	@rm -rf build/iso_root

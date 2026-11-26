@@ -42,11 +42,16 @@ static int serial_read(void *priv, uint64_t buf, uint64_t n) {
     return (int)got;
 }
 
-/* write: one byte per putchar, returning the count written. */
+/* write: one byte per putchar, returning the count written.  The console lock
+ * is taken once for the whole buffer (console_putchar nests, the depth counter
+ * absorbs it) so a multi-byte user write cannot be split by a kernel message
+ * printed on another CPU. */
 static int serial_write(void *priv, const void *buf, uint64_t n) {
     (void)priv;
     const char *s = (const char *)buf;
+    console_lock();
     for (uint64_t i = 0; i < n; i++) console_putchar(s[i]);
+    console_unlock();
     return (int)n;
 }
 

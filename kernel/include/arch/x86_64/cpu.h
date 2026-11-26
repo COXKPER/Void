@@ -18,6 +18,8 @@ typedef struct cpu_local {
     gdt_entry_t gdt[7];
     uint64_t online;
     uint64_t gs_is_kernel;
+    uint32_t console_depth;   /* re-entrancy count for the console lock */
+    uint64_t console_flags;   /* saved RFLAGS for the console spinlock */
 } cpu_local_t;
 
 cpu_local_t *this_cpu(void);

@@ -7,6 +7,8 @@
 #include <dev/gop.h>
 #include <dev/font.h>
 #include <dev/serial.h>
+#include <arch/x86_64/cpu.h>
+#include <void/spinlock.h>
 #include <void/boot.h>
 #include <void/types.h>
 
@@ -203,23 +205,26 @@ static void vformat(putchar_fn out, const char *fmt, __builtin_va_list ap) {
 /* ── console routing ─────────────────────────────────────────────────────── */
 
 /* Writers are re-entrant (kprintf, TTY echo, user write all funnel here), so
- * a depth-counted IRQ lock keeps each message's bytes contiguous.  One CPU
- * today; an SMP port swaps this for a spinlock. */
-static int      console_lock_depth;
-static uint64_t console_lock_flags;
+ * a depth-counted lock keeps each message's bytes contiguous.  The depth is
+ * per-CPU (a shared counter would let CPU B believe it already holds the
+ * lock and print straight through CPU A's message), and the spinlock
+ * serialises the bytes across CPUs. */
+static spinlock_t console_lock_spin = SPINLOCK_INIT;
 static volatile uint64_t uptime_ticks;
 
 uint64_t ktime_ticks(void) { return uptime_ticks; }
 void ktime_tick(void) { uptime_ticks++; }
 
 void console_lock(void) {
-    if (console_lock_depth++ == 0)
-        __asm__ volatile ("pushfq; pop %0; cli" : "=r"(console_lock_flags) : : "memory");
+    cpu_local_t *cpu = this_cpu();
+    if (cpu->console_depth++ == 0)
+        cpu->console_flags = spin_lock_irqsave(&console_lock_spin);
 }
 
 void console_unlock(void) {
-    if (--console_lock_depth == 0)
-        __asm__ volatile ("push %0; popfq" : : "r"(console_lock_flags) : "memory", "cc");
+    cpu_local_t *cpu = this_cpu();
+    if (--cpu->console_depth == 0)
+        spin_unlock_irqrestore(&console_lock_spin, cpu->console_flags);
 }
 
 void console_init(void) {
@@ -272,8 +277,12 @@ int console_fb_fill_rect(uint64_t x, uint64_t y, uint64_t width,
 }
 
 void console_putchar(char c) {
+    /* Locked: serial_write() calls this per byte, and an unlocked byte would
+     * land in the middle of a kprintf message on another CPU. */
+    console_lock();
     if (kout_backend == KOUT_VGA) { console_fb_putchar(c); gop_present(); }
     else serial_putchar(c);
+    console_unlock();
 }
 
 void console_write(const char *s, uint64_t n) {
