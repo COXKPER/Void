@@ -227,6 +227,17 @@ void console_unlock(void) {
         spin_unlock_irqrestore(&console_lock_spin, cpu->console_flags);
 }
 
+/* Panic takeover: another CPU may have been halted while holding the console
+ * spinlock, so waiting for it would deadlock and the panic would never print.
+ * After lapic_halt_others() no other CPU can make progress, so claiming the
+ * lock unconditionally is safe; at worst one in-flight message is garbled. */
+void console_force_acquire(void) {
+    spin_unlock(&console_lock_spin);
+    cpu_local_t *cpu = this_cpu();
+    cpu->console_depth = 1;
+    cpu->console_flags = irq_save();
+}
+
 void console_init(void) {
     if (fb_usable()) {
         console_fb_fg_color = console_fb_rgb(0xff, 0xff, 0xff);

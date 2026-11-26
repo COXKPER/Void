@@ -34,6 +34,7 @@ void console_present(void);
 /* Serialise a whole message so concurrent writers cannot interleave. */
 void console_lock(void);
 void console_unlock(void);
+void console_force_acquire(void);
 void console_write(const char *s, uint64_t n);
 
 /* Monotonic uptime in 10 ms timer ticks. */

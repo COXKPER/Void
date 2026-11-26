@@ -81,8 +81,11 @@ static NO_RETURN void panic_body(const panic_regs_t *regs, const char *fmt,
                                  __builtin_va_list ap) {
     interrupts_disable();
     /* Park other cores first so they cannot scribble on the console or
-     * shared state while we dump. */
+     * shared state while we dump.  Then take the console lock unconditionally:
+     * a CPU halted mid-message may still hold it, and waiting would deadlock
+     * before a single panic byte is printed. */
     if (cpu_online_count() > 1) lapic_halt_others();
+    console_force_acquire();
     console_set_bg(0x400000);
     console_clear();
 
