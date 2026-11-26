@@ -54,7 +54,7 @@ CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
 OBJ := $(CSRC:%.c=build/%.c.o) $(ASMSRC:%.asm=build/%.asm.o)
 
-.PHONY: all clean run run-uefi check-fb check-fb-gpu check-font test-simshell test-rtc test-blk test-befs test-smp iso userland system initrd test-initrd
+.PHONY: all clean run run-uefi check-fb check-fb-gpu check-font test-simshell test-rtc test-blk test-befs test-smp test-sysrq iso userland system initrd test-initrd
 all: $(ISO)
 
 # ── BeFS test volume ────────────────────────────────────────────────────
@@ -394,6 +394,9 @@ test-befs: $(ISO) build/befs_disk.img
 
 test-smp: build/voidos-test.iso build/befs_disk.img
 	python3 tools/test_smp.py --iso build/voidos-test.iso --disk build/befs_disk.img --cpus 4
+
+test-sysrq: build/voidos-test.iso build/voidos-crash.iso build/befs_disk.img
+	python3 tools/test_sysrq.py --iso build/voidos-test.iso --crash-iso build/voidos-crash.iso --disk build/befs_disk.img
 
 clean:
 	rm -rf build
