@@ -29,6 +29,7 @@
 #include <mm/user_mem.h>
 #include <mm/pmm.h>          /* PAGE_SIZE */
 #include <elf/elf.h>         /* elf_nx_enabled() */
+#include <fs/ns.h>
 
 void power_request_init(uint32_t kind);
 
@@ -831,6 +832,15 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
     case SYS_readdir:
         frame->rax = (uint64_t)sys_vfs_readdir(p, (int32_t)frame->rdi,
                                                frame->rsi);
+        return frame;
+
+    case SYS_ns_bind:
+        frame->rax = (uint64_t)sys_ns_bind(p, frame->rdi, frame->rsi,
+                                           (int)frame->rdx);
+        return frame;
+
+    case SYS_ns_unbind:
+        frame->rax = (uint64_t)sys_ns_unbind(p, frame->rdi);
         return frame;
 
     case SYS_mkdir:

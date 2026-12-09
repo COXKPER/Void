@@ -34,7 +34,7 @@ static int add(tmp_node_t *dir,tmp_node_t *node){
 }
 static tmp_node_t **slot(tmp_node_t *d,tmp_node_t *n){tmp_node_t **p=&d->child;while(*p&&*p!=n)p=&(*p)->sibling;return p;}
 static vfs_node_t *lookup(void *fs,vfs_node_t *dir,const char *name){(void)fs;tmp_node_t *n=find(tn(dir),name);return n?&n->vfs:NULL;}
-static int64_t read_file(void *fs,vfs_node_t *node,uint64_t pos,void *buf,uint64_t count){(void)fs;tmp_node_t *n=tn(node);if(!n||n->vfs.kind!=VFS_KIND_REG)return -VE_ISDIR;if(pos>=n->vfs.size)return 0;if(count>n->vfs.size-pos)count=n->vfs.size-pos;for(uint64_t i=0;i<count;i++)((uint8_t *)buf)[i]=n->data[pos+i];return (int64_t)count;}
+static int64_t read_file(void *fs,vfs_node_t *node,uint64_t pos,void *buf,uint64_t count,uint32_t flags){(void)fs;(void)flags;tmp_node_t *n=tn(node);if(!n||n->vfs.kind!=VFS_KIND_REG)return -VE_ISDIR;if(pos>=n->vfs.size)return 0;if(count>n->vfs.size-pos)count=n->vfs.size-pos;for(uint64_t i=0;i<count;i++)((uint8_t *)buf)[i]=n->data[pos+i];return (int64_t)count;}
 static int reserve_data(tmpfs_t *fs,tmp_node_t *n,uint64_t need){
     if(need<=n->capacity)return 0;
     if(need>TMPFS_MAX_BYTES||need>UINT64_MAX-4095)return -VE_SPACE;

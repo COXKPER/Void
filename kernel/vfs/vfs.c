@@ -9,6 +9,7 @@
 #include <void/fb.h>
 #include <dev/console.h>
 #include <void/power.h>
+#include <fs/ns.h>
 
 #define O_RDONLY 0
 #define O_WRONLY 1
@@ -135,6 +136,61 @@ int vfs_resolve(const char *path,vfs_mount_t **mount,vfs_node_t **node) {
     *mount=m;*node=cur;return 0;
 }
 
+/* ── namespace-aware resolution ─────────────────────────────────────────
+ * Walk `path` through the calling process's bind table: every candidate the
+ * union produces is tried in order and the first one that exists wins.  A
+ * process with no binds (every process at boot, and most after) gets exactly
+ * one candidate — the path itself — so this defers to vfs_resolve().
+ *
+ * ponytail: candidates are tried by *existence*, not merged per directory
+ * entry.  A union directory therefore shows the first member that has the
+ * requested name; full readdir merging (9front's duplicate suppression across
+ * members) needs an iterator that spans members.  Add it when a caller needs
+ * it: the table already holds the ordered member list. */
+int vfs_resolve_in(process_t *p, const char *path, vfs_mount_t **mount,
+                   vfs_node_t **node) {
+    if (!p || !p->ns || p->ns->count == 0) return vfs_resolve(path, mount, node);
+
+    char cand[NS_MAX_MOUNTS * VFS_PATH_MAX];
+    uint32_t n = ns_candidates(p->ns, path, cand, VFS_PATH_MAX, NS_MAX_MOUNTS);
+    if (n == 0) {
+        /* the path did not fit the candidate buffer: resolve it raw and let
+         * vfs_resolve() report the real reason */
+        return vfs_resolve(path, mount, node);
+    }
+
+    int first_err = -VE_NOENT;
+    for (uint32_t i = 0; i < n; i++) {
+        int e = vfs_resolve(cand + (uint64_t)i * VFS_PATH_MAX, mount, node);
+        if (e == 0) return 0;
+        if (i == 0) first_err = e;
+    }
+    return first_err;
+}
+
+/* mount-point validation (9front cmount's Emount rules)
+ *   if(QTDIR & (old->qid.type^(*newp)->qid.type)) error(Emount);
+ *   if((old->qid.type&QTDIR)==0 && order != MREPL) error(Emount);
+ * i.e. a file may only be mounted over a file, and only with MREPL.  Both
+ * paths must already exist: bind(2) does not create them. */
+int64_t vfs_mount_point_ok(process_t *p, const char *from, const char *to,
+                           int flags) {
+    if (!p || !from || !to) return -VE_INVAL;
+
+    vfs_mount_t *am = NULL, *bm = NULL;
+    vfs_node_t *a = NULL, *b = NULL;
+    int e = vfs_resolve_in(p, from, &am, &a);
+    if (e) return e;
+    e = vfs_resolve_in(p, to, &bm, &b);
+    if (e) return e;
+
+    bool adir = (a->kind == VFS_KIND_DIR);
+    bool bdir = (b->kind == VFS_KIND_DIR);
+    if (adir != bdir) return -VE_INVAL;                       /* Emount */
+    if (!adir && (flags & 0x0003) != NS_MREPL) return -VE_INVAL;
+    return 0;
+}
+
 void vfs_init_defaults(void) {
     for(uint32_t i=0;i<VFS_MAX_MOUNTS;i++)g_mounts[i].inuse=false;
     g_mount_count=0;g_fstype_count=0;
@@ -149,14 +205,9 @@ void vfs_file_ref_inc(void *obj){vfs_file_t *f=obj;if(f)f->refcount++;}
 int vfs_get_file_info(void *obj,const char **data,uint64_t *size,int *kind){vfs_file_t *f=obj;if(!f||!f->node)return -VE_BADF;if(data)*data=f->mount->ops->map_data?f->mount->ops->map_data(f->mount->fs,f->node,size):NULL;else if(size&&f->mount->ops->map_data)f->mount->ops->map_data(f->mount->fs,f->node,size);if(kind)*kind=(int)f->node->kind;if(f->node->kind==VFS_KIND_SPECIAL)return -VE_ACCES;return 0;}
 void vfs_put_file_data(const char *data){if(data)kfree((void *)data);}
 
-static int64_t special_read(process_t *p,vfs_file_t *f,uint64_t ubuf,uint64_t count){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;
-/* The TTY honours per-fd O_NONBLOCK, which lives on the vfs_file_t and cannot
- * travel through the flags-less ops->read signature.  The voidfs backend
- * mirrors its special-node id into node->flags for special nodes (see the
- * SPECIAL macro in voidfs.c); SPECIAL_TTY == 7.  Route that one directly so
- * the fd's O_NONBLOCK applies. */
-if(f->mount->ops==&voidfs_vfs_ops&&f->node->kind==VFS_KIND_SPECIAL&&f->node->flags==7){int64_t tr=tty_read((uint64_t)(uintptr_t)stage,n,f->flags);if(tr<=0)return tr;if(!copy_to_user(p,ubuf,stage,(uint64_t)tr))return -VE_FAULT;f->pos+=(uint64_t)tr;return tr;}
-int64_t r=f->mount->ops->read(f->mount->fs,f->node,f->pos,stage,n);if(r<=0)return r;if(!copy_to_user(p,ubuf,stage,(uint64_t)r))return -VE_FAULT;f->pos+=(uint64_t)r;return r;}
+/* The caller's fd flags travel into ops->read so backends that care (the TTY
+ * line discipline, O_NONBLOCK) see them without a node-side special case. */
+static int64_t special_read(process_t *p,vfs_file_t *f,uint64_t ubuf,uint64_t count){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;int64_t r=f->mount->ops->read(f->mount->fs,f->node,f->pos,stage,n,(uint32_t)f->flags);if(r<=0)return r;if(!copy_to_user(p,ubuf,stage,(uint64_t)r))return -VE_FAULT;f->pos+=(uint64_t)r;return r;}
 int64_t sys_vfs_open(process_t *p,uint64_t upath,int flags){
     if(!p)return -VE_PERM;
     char path[VFS_PATH_MAX],abs[VFS_PATH_MAX];int e=vfs_copy_user_path(p,upath,path,sizeof(path));if(e)return -e;if(!path[0])return -VE_NOENT;if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;
@@ -165,11 +216,11 @@ int64_t sys_vfs_open(process_t *p,uint64_t upath,int flags){
     /* A trailing slash names a directory, never a creatable file: reject
      * BEFORE the O_CREAT branch can instantiate an inode. */
     if(trailing_slash&&(flags&O_CREAT)&&!(flags&O_DIRECTORY))return -VE_NOTDIR;
-    vfs_mount_t *m=NULL;vfs_node_t *node=NULL;bool created=false;e=vfs_resolve(norm,&m,&node);
+    vfs_mount_t *m=NULL;vfs_node_t *node=NULL;bool created=false;e=vfs_resolve_in(p,norm,&m,&node);
     if(e==-VE_NOENT&&(flags&O_CREAT)){
         uint64_t n=vfs_strlen(norm),cut=n;while(cut>1&&norm[cut-1]!='/')cut--;char leaf[VFS_NAME_MAX];uint64_t ll=n-cut;if(!ll||ll>=sizeof(leaf))return -VE_NAMETOOLONG;for(uint64_t i=0;i<ll;i++)leaf[i]=norm[cut+i];leaf[ll]=0;
         char parent[VFS_PATH_MAX];uint64_t pl=cut>1?cut-1:1;for(uint64_t i=0;i<pl;i++)parent[i]=norm[i];parent[pl]=0;
-        vfs_node_t *dir=NULL;e=vfs_resolve(parent,&m,&dir);if(e)return e;if(m->flags&VFS_MNT_RO)return -VE_ACCES;if(!m->ops->create)return -VE_ACCES;
+        vfs_node_t *dir=NULL;e=vfs_resolve_in(p,parent,&m,&dir);if(e)return e;if(m->flags&VFS_MNT_RO)return -VE_ACCES;if(!m->ops->create)return -VE_ACCES;
         e=m->ops->create(m->fs,dir,leaf,&node);if(e)return e;created=true;
     }else if(e)return e;
     if(trailing_slash&&node->kind!=VFS_KIND_DIR)return -VE_NOTDIR;
@@ -186,7 +237,7 @@ int64_t sys_vfs_open(process_t *p,uint64_t upath,int flags){
     node->open_count--;if(backend_handle&&m->ops->close)m->ops->close(m->fs,node,backend_handle);kfree(f);return -VE_NOMEM;
 }
 int64_t sys_vfs_read(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(f->node->kind==VFS_KIND_DIR)return -VE_ISDIR;if(!count)return 0;if(ubuf>UINT64_MAX-count)return -VE_FAULT;if(f->mount->ops->read_file){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;if(!user_range_ok(p,ubuf,n,true))return -VE_FAULT;int64_t r=f->mount->ops->read_file(f->mount->fs,f->node,f->backend_handle,f->pos,stage,n);if(r>0&&copy_to_user(p,ubuf,stage,(uint64_t)r)){f->pos+=(uint64_t)r;return r;}return r>0?-VE_FAULT:r;}if(f->node->kind==VFS_KIND_SPECIAL)return special_read(p,f,ubuf,count);
-    uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);int64_t r=f->mount->ops->read?f->mount->ops->read(f->mount->fs,f->node,f->pos,stage,n):-VE_NOSYS;if(r<0)return done?(int64_t)done:r;if(!r)break;if((uint64_t)r>n)return done?(int64_t)done:-VE_IO;if(!copy_to_user(p,ubuf+done,stage,(uint64_t)r))return done?(int64_t)done:-VE_FAULT;done+=(uint64_t)r;f->pos+=(uint64_t)r;if((uint64_t)r<n)break;}return (int64_t)done;}
+    uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);int64_t r=f->mount->ops->read?f->mount->ops->read(f->mount->fs,f->node,f->pos,stage,n,(uint32_t)f->flags):-VE_NOSYS;if(r<0)return done?(int64_t)done:r;if(!r)break;if((uint64_t)r>n)return done?(int64_t)done:-VE_IO;if(!copy_to_user(p,ubuf+done,stage,(uint64_t)r))return done?(int64_t)done:-VE_FAULT;done+=(uint64_t)r;f->pos+=(uint64_t)r;if((uint64_t)r<n)break;}return (int64_t)done;}
 int64_t sys_vfs_write(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(!count)return 0;if(ubuf>UINT64_MAX-count)return -VE_FAULT;if((f->flags&O_ACCMODE)==O_RDONLY)return -VE_BADF;if(f->mount->flags&VFS_MNT_RO&&f->node->kind!=VFS_KIND_SPECIAL)return -VE_ACCES;if(f->mount->ops->write_file){uint8_t stage[VFS_STAGING_SIZE];uint64_t n=count>sizeof(stage)?sizeof(stage):count;if(!user_range_ok(p,ubuf,n,false)||!copy_from_user(p,stage,ubuf,n))return -VE_FAULT;int64_t w=f->mount->ops->write_file(f->mount->fs,f->node,f->backend_handle,f->pos,stage,n);if(w>0)f->pos+=(uint64_t)w;return w;}if(f->node->kind==VFS_KIND_SPECIAL){if(!p)return -VE_PERM;uint8_t stage[VFS_STAGING_SIZE];uint64_t done=0;while(done<count){uint64_t n=count-done;if(n>sizeof(stage))n=sizeof(stage);if(!copy_from_user(p,stage,ubuf+done,n))return done?(int64_t)done:-VE_FAULT;if(f->node->private_data){int64_t w=f->mount->ops->write?f->mount->ops->write(f->mount->fs,f->node,f->pos,stage,n):-VE_ACCES;if(w<0)return done?(int64_t)done:w;done+=(uint64_t)w;}}return (int64_t)done;}
     if(!f->mount->ops->write)return -VE_ACCES;
     if(f->flags&O_APPEND)f->pos=f->node->size;
@@ -194,15 +245,15 @@ int64_t sys_vfs_write(process_t *p,int fd,uint64_t ubuf,uint64_t count){vfs_file
 int64_t sys_vfs_ioctl(process_t *p,int fd,uint64_t req,uint64_t arg){vfs_file_t *f=get_file(p,fd);if(!f||f->node->kind!=VFS_KIND_SPECIAL)return -VE_BADF;if(req!=VOID_FB_GET_INFO)return -VE_INVAL;if(!user_range_ok(p,arg,sizeof(void_fb_info_t),true))return -VE_FAULT;void_fb_info_t i={0};if(g_boot.fb){i.width=g_boot.fb->width;i.height=g_boot.fb->height;i.pitch=g_boot.fb->pitch;i.bpp=g_boot.fb->bpp;i.red_mask_size=g_boot.fb->red_mask_size;i.red_mask_shift=g_boot.fb->red_mask_shift;i.green_mask_size=g_boot.fb->green_mask_size;i.green_mask_shift=g_boot.fb->green_mask_shift;i.blue_mask_size=g_boot.fb->blue_mask_size;i.blue_mask_shift=g_boot.fb->blue_mask_shift;i.available=1;}return copy_to_user(p,arg,&i,sizeof(i))?0:-VE_FAULT;}
 int64_t sys_vfs_close(process_t *p,int fd){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;p->fds[fd].type=FD_NONE;p->fds[fd].object=NULL;p->fds[fd].offset=0;release_file(f);return 0;}
 int64_t sys_vfs_lseek(process_t *p,int fd,int64_t off,int whence){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(f->node->kind==VFS_KIND_DIR)return -VE_ISDIR;uint64_t size=f->node->size;int64_t base=whence==0?0:whence==1?(int64_t)f->pos:whence==2?(int64_t)size:-1;if(base<0||off>INT64_MAX-base||off< -base)return -VE_INVAL;int64_t pos=base+off;if(pos<0)return -VE_INVAL;f->pos=(uint64_t)pos;return pos;}
-int64_t sys_vfs_chdir(process_t *p,uint64_t upath){if(!p)return -VE_PERM;char path[VFS_PATH_MAX],abs[VFS_PATH_MAX],norm[VFS_PATH_MAX];int e=vfs_copy_user_path(p,upath,path,sizeof(path));if(e)return -e;if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;e=vfs_normalize(abs,norm,sizeof(norm));if(e)return e;normalize_devices_alias(norm);vfs_mount_t *m;vfs_node_t *n;e=vfs_resolve(norm,&m,&n);if(e)return e;if(n->kind!=VFS_KIND_DIR)return -VE_NOTDIR;str_copy(p->cwd,norm,sizeof(p->cwd));return 0;}
+int64_t sys_vfs_chdir(process_t *p,uint64_t upath){if(!p)return -VE_PERM;char path[VFS_PATH_MAX],abs[VFS_PATH_MAX],norm[VFS_PATH_MAX];int e=vfs_copy_user_path(p,upath,path,sizeof(path));if(e)return -e;if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;e=vfs_normalize(abs,norm,sizeof(norm));if(e)return e;normalize_devices_alias(norm);vfs_mount_t *m;vfs_node_t *n;e=vfs_resolve_in(p,norm,&m,&n);if(e)return e;if(n->kind!=VFS_KIND_DIR)return -VE_NOTDIR;str_copy(p->cwd,norm,sizeof(p->cwd));return 0;}
 int64_t sys_vfs_getcwd(process_t *p,uint64_t ubuf,uint64_t size){if(!p)return -VE_PERM;uint64_t n=vfs_strlen(p->cwd);if(n+1>size)return -VE_NAMETOOLONG;if(!user_range_ok(p,ubuf,n+1,true)||!copy_to_user(p,ubuf,p->cwd,n+1))return -VE_FAULT;return (int64_t)n;}
 int64_t sys_vfs_readdir(process_t *p,int fd,uint64_t ubuf){vfs_file_t *f=get_file(p,fd);if(!f)return -VE_BADF;if(f->node->kind!=VFS_KIND_DIR)return -VE_NOTDIR;if(!f->mount->ops->readdir)return -VE_NOSYS;char name[VFS_NAME_MAX];int64_t n=f->mount->ops->readdir(f->mount->fs,f->node,f->pos,name,sizeof(name),NULL);if(n<=0)return n;if(!user_range_ok(p,ubuf,(uint64_t)n+1,true)||!copy_to_user(p,ubuf,name,(uint64_t)n+1))return -VE_FAULT;f->pos++;return n;}
 
-static int64_t mutate(process_t *p,uint64_t upath,bool directory,bool remove){if(!p)return -VE_PERM;char path[VFS_PATH_MAX],abs[VFS_PATH_MAX],norm[VFS_PATH_MAX];int e=vfs_copy_user_path(p,upath,path,sizeof(path));if(e)return -e;if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;e=vfs_normalize(abs,norm,sizeof(norm));if(e)return e;if(vfs_streq(norm,"/Devices")){str_copy(norm,"/dev",sizeof(norm));}uint64_t n=vfs_strlen(norm),cut=n;while(cut>1&&norm[cut-1]!='/')cut--;char leaf[VFS_NAME_MAX];uint64_t l=n-cut;if(!l||l>=sizeof(leaf))return -VE_NAMETOOLONG;for(uint64_t i=0;i<l;i++)leaf[i]=norm[cut+i];leaf[l]=0;char par[VFS_PATH_MAX];uint64_t plen=cut>1?cut-1:1;for(uint64_t i=0;i<plen;i++)par[i]=norm[i];par[plen]=0;vfs_mount_t *m;vfs_node_t *dir;e=vfs_resolve(par,&m,&dir);if(e)return e;if(m->flags&VFS_MNT_RO)return -VE_ACCES;if(directory&&!remove)return m->ops->mkdir?m->ops->mkdir(m->fs,dir,leaf,NULL):-VE_ACCES;if(remove){vfs_node_t *target=m->ops->lookup?m->ops->lookup(m->fs,dir,leaf):NULL;if(!target)return -VE_NOENT;if(directory!=(target->kind==VFS_KIND_DIR))return directory?-VE_NOTDIR:-VE_ISDIR;return directory?(m->ops->rmdir?m->ops->rmdir(m->fs,dir,leaf):-VE_ACCES):(m->ops->unlink?m->ops->unlink(m->fs,dir,leaf):-VE_ACCES);}return -VE_INVAL;}
+static int64_t mutate(process_t *p,uint64_t upath,bool directory,bool remove){if(!p)return -VE_PERM;char path[VFS_PATH_MAX],abs[VFS_PATH_MAX],norm[VFS_PATH_MAX];int e=vfs_copy_user_path(p,upath,path,sizeof(path));if(e)return -e;if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;e=vfs_normalize(abs,norm,sizeof(norm));if(e)return e;if(vfs_streq(norm,"/Devices")){str_copy(norm,"/dev",sizeof(norm));}uint64_t n=vfs_strlen(norm),cut=n;while(cut>1&&norm[cut-1]!='/')cut--;char leaf[VFS_NAME_MAX];uint64_t l=n-cut;if(!l||l>=sizeof(leaf))return -VE_NAMETOOLONG;for(uint64_t i=0;i<l;i++)leaf[i]=norm[cut+i];leaf[l]=0;char par[VFS_PATH_MAX];uint64_t plen=cut>1?cut-1:1;for(uint64_t i=0;i<plen;i++)par[i]=norm[i];par[plen]=0;vfs_mount_t *m;vfs_node_t *dir;e=vfs_resolve_in(p,par,&m,&dir);if(e)return e;if(m->flags&VFS_MNT_RO)return -VE_ACCES;if(directory&&!remove)return m->ops->mkdir?m->ops->mkdir(m->fs,dir,leaf,NULL):-VE_ACCES;if(remove){vfs_node_t *target=m->ops->lookup?m->ops->lookup(m->fs,dir,leaf):NULL;if(!target)return -VE_NOENT;if(directory!=(target->kind==VFS_KIND_DIR))return directory?-VE_NOTDIR:-VE_ISDIR;return directory?(m->ops->rmdir?m->ops->rmdir(m->fs,dir,leaf):-VE_ACCES):(m->ops->unlink?m->ops->unlink(m->fs,dir,leaf):-VE_ACCES);}return -VE_INVAL;}
 int64_t sys_vfs_mkdir(process_t *p,uint64_t path){return mutate(p,path,true,false);}
 int64_t sys_vfs_unlink(process_t *p,uint64_t path){return mutate(p,path,false,true);}
 int64_t sys_vfs_rmdir(process_t *p,uint64_t path){return mutate(p,path,true,true);}
-int64_t sys_vfs_rename(process_t *p,uint64_t oldp,uint64_t newp){if(!p)return -VE_PERM;char a[VFS_PATH_MAX],b[VFS_PATH_MAX],aa[VFS_PATH_MAX],bb[VFS_PATH_MAX];int e=vfs_copy_user_path(p,oldp,a,sizeof(a));if(e)return -e;e=vfs_copy_user_path(p,newp,b,sizeof(b));if(e)return -e;if(!vfs_absolutize(p,a,aa,sizeof(aa))||!vfs_absolutize(p,b,bb,sizeof(bb)))return -VE_NAMETOOLONG;char an[VFS_PATH_MAX],bn[VFS_PATH_MAX];if((e=vfs_normalize(aa,an,sizeof(an)))||(e=vfs_normalize(bb,bn,sizeof(bn))))return e;uint64_t al=vfs_strlen(an),bl=vfs_strlen(bn),ac=al,bc=bl;while(ac>1&&an[ac-1]!='/')ac--;while(bc>1&&bn[bc-1]!='/')bc--;char aname[VFS_NAME_MAX],bname[VFS_NAME_MAX],ap[VFS_PATH_MAX],bp[VFS_PATH_MAX];uint64_t anl=al-ac,bnl=bl-bc;if(!anl||anl>=sizeof(aname)||!bnl||bnl>=sizeof(bname))return -VE_NAMETOOLONG;for(uint64_t i=0;i<anl;i++)aname[i]=an[ac+i];aname[anl]=0;for(uint64_t i=0;i<bnl;i++)bname[i]=bn[bc+i];bname[bnl]=0;uint64_t apl=ac>1?ac-1:1,bpl=bc>1?bc-1:1;for(uint64_t i=0;i<apl;i++)ap[i]=an[i];ap[apl]=0;for(uint64_t i=0;i<bpl;i++)bp[i]=bn[i];bp[bpl]=0;vfs_mount_t *am,*bm;vfs_node_t *ad,*bd;if((e=vfs_resolve(ap,&am,&ad))||(e=vfs_resolve(bp,&bm,&bd)))return e;if(am!=bm)return -VE_XDEV;if(am->flags&VFS_MNT_RO)return -VE_ACCES;return am->ops->rename?am->ops->rename(am->fs,ad,aname,bd,bname):-VE_ACCES;}
+int64_t sys_vfs_rename(process_t *p,uint64_t oldp,uint64_t newp){if(!p)return -VE_PERM;char a[VFS_PATH_MAX],b[VFS_PATH_MAX],aa[VFS_PATH_MAX],bb[VFS_PATH_MAX];int e=vfs_copy_user_path(p,oldp,a,sizeof(a));if(e)return -e;e=vfs_copy_user_path(p,newp,b,sizeof(b));if(e)return -e;if(!vfs_absolutize(p,a,aa,sizeof(aa))||!vfs_absolutize(p,b,bb,sizeof(bb)))return -VE_NAMETOOLONG;char an[VFS_PATH_MAX],bn[VFS_PATH_MAX];if((e=vfs_normalize(aa,an,sizeof(an)))||(e=vfs_normalize(bb,bn,sizeof(bn))))return e;uint64_t al=vfs_strlen(an),bl=vfs_strlen(bn),ac=al,bc=bl;while(ac>1&&an[ac-1]!='/')ac--;while(bc>1&&bn[bc-1]!='/')bc--;char aname[VFS_NAME_MAX],bname[VFS_NAME_MAX],ap[VFS_PATH_MAX],bp[VFS_PATH_MAX];uint64_t anl=al-ac,bnl=bl-bc;if(!anl||anl>=sizeof(aname)||!bnl||bnl>=sizeof(bname))return -VE_NAMETOOLONG;for(uint64_t i=0;i<anl;i++)aname[i]=an[ac+i];aname[anl]=0;for(uint64_t i=0;i<bnl;i++)bname[i]=bn[bc+i];bname[bnl]=0;uint64_t apl=ac>1?ac-1:1,bpl=bc>1?bc-1:1;for(uint64_t i=0;i<apl;i++)ap[i]=an[i];ap[apl]=0;for(uint64_t i=0;i<bpl;i++)bp[i]=bn[i];bp[bpl]=0;vfs_mount_t *am,*bm;vfs_node_t *ad,*bd;if((e=vfs_resolve_in(p,ap,&am,&ad))||(e=vfs_resolve_in(p,bp,&bm,&bd)))return e;if(am!=bm)return -VE_XDEV;if(am->flags&VFS_MNT_RO)return -VE_ACCES;return am->ops->rename?am->ops->rename(am->fs,ad,aname,bd,bname):-VE_ACCES;}
 int vfs_sync_all(void){for(uint32_t i=0;i<VFS_MAX_MOUNTS;i++)if(g_mounts[i].inuse&&g_mounts[i].ops->sync){int e=g_mounts[i].ops->sync(g_mounts[i].fs);if(e)return e;}return 0;}
 int64_t sys_vfs_sync(process_t *p){(void)p;return vfs_sync_all();}
 static int64_t copy_user_string(process_t *p,uint64_t addr,char *out,uint64_t cap){int e=vfs_copy_user_path(p,addr,out,cap);return e?-e:0;}

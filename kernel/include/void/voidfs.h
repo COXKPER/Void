@@ -32,7 +32,10 @@ struct vfs_node {
  * byte counts or negative -VE_* values; mutators return 0 or negative errors. */
 struct vfs_ops {
     vfs_node_t *(*lookup)(void *fs, vfs_node_t *dir, const char *name);
-    int64_t (*read)(void *fs, vfs_node_t *node, uint64_t pos, void *buf, uint64_t n);
+    /* `flags` are the open-file flags of the caller's fd (O_NONBLOCK reaches
+     * the console line discipline through here). */
+    int64_t (*read)(void *fs, vfs_node_t *node, uint64_t pos, void *buf,
+                    uint64_t n, uint32_t flags);
     int64_t (*write)(void *fs, vfs_node_t *node, uint64_t pos, const void *buf, uint64_t n);
     int (*create)(void *fs, vfs_node_t *dir, const char *name, vfs_node_t **out);
     int (*mkdir)(void *fs, vfs_node_t *dir, const char *name, vfs_node_t **out);
@@ -102,6 +105,20 @@ vfs_mount_t *vfs_mount_at(const char *path);
 uint32_t vfs_mount_count(void);
 uint32_t vfs_mount_snapshot(void_mount_info_t *out, uint32_t cap);
 int vfs_resolve(const char *path, vfs_mount_t **mount, vfs_node_t **node);
+
+/* Namespace-aware resolution: exactly vfs_resolve(), but every candidate the
+ * calling process's bind table (fs/ns.h) produces is tried in union order and
+ * the first that exists wins.  A process with no binds gets one candidate —
+ * the path itself — so this is a no-op wrapper over vfs_resolve(). */
+int vfs_resolve_in(process_t *p, const char *path, vfs_mount_t **mount,
+                   vfs_node_t **node);
+
+/* 9front cmount()'s Emount rules: the mount point and the thing bound onto it
+ * must both exist and agree about being a directory, and a non-directory
+ * accepts only MREPL.  Returns 0 or -VE_*. */
+int64_t vfs_mount_point_ok(process_t *p, const char *from, const char *to,
+                           int flags);
+
 void vfs_init_defaults(void);
 int tmpfs_mount(const char *source, const char *target);
 

@@ -69,6 +69,12 @@ typedef struct process process_t;
 #define SYS_umount              535
 #define SYS_sync                536
 #define SYS_mount_info          537
+
+/* Plan 9 namespace: bind(2)/unbind(2) into the per-process union table
+ * (fs/ns.h).  Void-native numbers, deliberately outside the Linux range. */
+#define SYS_ns_bind              90   /* bind(new, old, flags)           */
+#define SYS_ns_unbind            91   /* unbind(old)                     */
+
 #define VOID_ABI_VERSION        1
 
 /* ── fcntl commands ─────────────────────────────────────────────────── */

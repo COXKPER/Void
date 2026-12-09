@@ -49,6 +49,12 @@
 #define SYS_umount      535
 #define SYS_sync        536
 #define SYS_mount_info  537
+
+/* Plan 9 namespace: bind(2)/unbind(2) into the per-process union table
+ * (kernel fs/ns.h).  Void-native numbers. */
+#define SYS_ns_bind     90
+#define SYS_ns_unbind   91
+
 #define VOID_ABI_VERSION 1
 
 /* ── open(2) flags ──────────────────────────────────────────────────── */
@@ -207,6 +213,25 @@ static inline long sys_mount(const char *source, const char *target, const char 
 static inline long sys_umount(const char *target) { return syscall1(SYS_umount, (long)target); }
 static inline long sys_sync(void) { return syscall0(SYS_sync); }
 static inline long sys_mount_info(void_mount_info_t *out, size_t cap) { return syscall2(SYS_mount_info, (long)out, (long)cap); }
+
+/* ── Plan 9 bind(2) ─────────────────────────────────────────────────────
+ * 9front bind flags (kernel fs/ns.h).  MORDER is the low two bits; MCREATE
+ * rides alongside.  Anything outside 0x17 is -VE_INVAL. */
+#define NS_MREPL   0x0000
+#define NS_MBEFORE 0x0001
+#define NS_MAFTER  0x0002
+#define NS_MCREATE 0x0004
+
+/* bind(new, old, flags): make `old` in this process's namespace resolve into
+ * the union that `new` heads.  Returns 0 or -errno. */
+static inline long sys_bind(const char *newpath, const char *oldpath, int flags) {
+    return syscall3(SYS_ns_bind, (long)newpath, (long)oldpath, flags);
+}
+
+/* unbind(old): drop every mount on `old`, back to the plain mount point. */
+static inline long sys_unbind(const char *oldpath) {
+    return syscall1(SYS_ns_unbind, (long)oldpath);
+}
 
 
 

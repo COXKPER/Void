@@ -1,0 +1,202 @@
+/* VoidOS — libutf (Plan 9 UTF-8 rune codec)
+ *
+ * Port provenance: plan9port `src/lib9/utf/rune.c`, `utflen.c`, `utfnlen.c`
+ * and `include/utf.h`.
+ *   The authors of this software are Rob Pike and Ken Thompson.
+ *              Copyright (c) 2002 by Lucent Technologies.
+ *   Permission to use, copy, modify, and distribute this software for any
+ *   purpose without fee is hereby granted, provided that this entire notice
+ *   is included in all copies of any software which is or includes a copy
+ *   or modification of this software.
+ *   THIS SOFTWARE IS BEING PROVIDED "AS IS", WITHOUT ANY EXPRESS OR IMPLIED
+ *   WARRANTY.  IN PARTICULAR, NEITHER THE AUTHORS NOR LUCENT TECHNOLOGIES
+ *   MAKE ANY REPRESENTATION OR WARRANTY OF ANY KIND CONCERNING THE
+ *   MERCHANTABILITY OF THIS SOFTWARE OR ITS FITNESS FOR ANY PARTICULAR
+ *   PURPOSE.
+ *
+ * The decoding/encoding tables are upstream's, unchanged.  What changed:
+ * `uchar` became `unsigned char` (no plan9.h shim needed) and the rune-count
+ * helpers take `size_t` lengths.  No tables or locale data: isalpharune and
+ * friends are absent on purpose (they need the 100 KB Unicode tables, which
+ * nothing here uses yet).
+ */
+#include <libc/utf.h>
+
+enum {
+    Bit1 = 7,
+    Bitx = 6,
+    Bit2 = 5,
+    Bit3 = 4,
+    Bit4 = 3,
+    Bit5 = 2,
+
+    T1 = ((1 << (Bit1 + 1)) - 1) ^ 0xFF,  /* 0000 0000 */
+    Tx = ((1 << (Bitx + 1)) - 1) ^ 0xFF,  /* 1000 0000 */
+    T2 = ((1 << (Bit2 + 1)) - 1) ^ 0xFF,  /* 1100 0000 */
+    T3 = ((1 << (Bit3 + 1)) - 1) ^ 0xFF,  /* 1110 0000 */
+    T4 = ((1 << (Bit4 + 1)) - 1) ^ 0xFF,  /* 1111 0000 */
+    T5 = ((1 << (Bit5 + 1)) - 1) ^ 0xFF,  /* 1111 1000 */
+
+    Rune1 = (1 << (Bit1 + 0 * Bitx)) - 1,       /* 0000 0000 0111 1111 */
+    Rune2 = (1 << (Bit2 + 1 * Bitx)) - 1,       /* 0000 0111 1111 1111 */
+    Rune3 = (1 << (Bit3 + 2 * Bitx)) - 1,       /* 1111 1111 1111 1111 */
+    Rune4 = (1 << (Bit4 + 3 * Bitx)) - 1,       /* 0011 1111 1111 1111 1111 1111 */
+
+    Maskx = (1 << Bitx) - 1,                    /* 0011 1111 */
+    Testx = Maskx ^ 0xFF,                       /* 1100 0000 */
+
+    Bad = Runeerror,
+};
+
+int chartorune(Rune *rune, const char *str) {
+    int c, c1, c2, c3;
+    long l;
+
+    /* one character sequence: 00000-0007F => T1 */
+    c = *(const unsigned char *)str;
+    if (c < Tx) {
+        *rune = (Rune)c;
+        return 1;
+    }
+
+    /* two character sequence: 0080-07FF => T2 Tx */
+    c1 = *(const unsigned char *)(str + 1) ^ Tx;
+    if (c1 & Testx) goto bad;
+    if (c < T3) {
+        if (c < T2) goto bad;
+        l = ((c << Bitx) | c1) & Rune2;
+        if (l <= Rune1) goto bad;
+        *rune = (Rune)l;
+        return 2;
+    }
+
+    /* three character sequence: 0800-FFFF => T3 Tx Tx */
+    c2 = *(const unsigned char *)(str + 2) ^ Tx;
+    if (c2 & Testx) goto bad;
+    if (c < T4) {
+        l = ((((c << Bitx) | c1) << Bitx) | c2) & Rune3;
+        if (l <= Rune2) goto bad;
+        *rune = (Rune)l;
+        return 3;
+    }
+
+    /* four character sequence: 10000-10FFFF => T4 Tx Tx Tx */
+    if (UTFmax >= 4) {
+        c3 = *(const unsigned char *)(str + 3) ^ Tx;
+        if (c3 & Testx) goto bad;
+        if (c < T5) {
+            l = ((((((c << Bitx) | c1) << Bitx) | c2) << Bitx) | c3) & Rune4;
+            if (l <= Rune3) goto bad;
+            if (l > Runemax) goto bad;
+            *rune = (Rune)l;
+            return 4;
+        }
+    }
+
+bad:
+    *rune = (Rune)Bad;
+    return 1;
+}
+
+int runetochar(char *str, const Rune *rune) {
+    long c;
+
+    /* one character sequence: 00000-0007F => 00-7F */
+    c = (long)*rune;
+    if (c <= Rune1) {
+        str[0] = (char)c;
+        return 1;
+    }
+
+    /* two character sequence: 00080-007FF => T2 Tx */
+    if (c <= Rune2) {
+        str[0] = (char)(T2 | (c >> 1 * Bitx));
+        str[1] = (char)(Tx | (c & Maskx));
+        return 2;
+    }
+
+    /* three character sequence: 00800-0FFFF => T3 Tx Tx */
+    if (c > Runemax) c = Runeerror;
+    if (c <= Rune3) {
+        str[0] = (char)(T3 | (c >> 2 * Bitx));
+        str[1] = (char)(Tx | ((c >> 1 * Bitx) & Maskx));
+        str[2] = (char)(Tx | (c & Maskx));
+        return 3;
+    }
+
+    /* four character sequence: 010000-1FFFFF => T4 Tx Tx Tx */
+    str[0] = (char)(T4 | (c >> 3 * Bitx));
+    str[1] = (char)(Tx | ((c >> 2 * Bitx) & Maskx));
+    str[2] = (char)(Tx | ((c >> 1 * Bitx) & Maskx));
+    str[3] = (char)(Tx | (c & Maskx));
+    return 4;
+}
+
+int runelen(long c) {
+    Rune rune = (Rune)c;
+    char str[UTFmax];
+    return runetochar(str, &rune);
+}
+
+int runenlen(const Rune *r, int nrune) {
+    int nb, c;
+
+    nb = 0;
+    while (nrune--) {
+        c = (int)*r++;
+        if (c <= Rune1)         nb++;
+        else if (c <= Rune2)    nb += 2;
+        else if (c <= Rune3 || (unsigned)c > Runemax) nb += 3;
+        else                    nb += 4;
+    }
+    return nb;
+}
+
+int fullrune(const char *str, int n) {
+    int c;
+
+    if (n <= 0) return 0;
+    c = *(const unsigned char *)str;
+    if (c < Tx) return 1;
+    if (c < T3) return n >= 2;
+    if (UTFmax == 3 || c < T4) return n >= 3;
+    return n >= 4;
+}
+
+int utflen(const char *s) {
+    int c;
+    long n;
+    Rune rune;
+
+    n = 0;
+    for (;;) {
+        c = *(const unsigned char *)s;
+        if (c < Runeself) {
+            if (c == 0) return (int)n;
+            s++;
+        } else {
+            s += chartorune(&rune, s);
+        }
+        n++;
+    }
+}
+
+int utfnlen(const char *s, long m) {
+    int c;
+    long n;
+    Rune rune;
+    const char *es;
+
+    es = s + m;
+    for (n = 0; s < es; n++) {
+        c = *(const unsigned char *)s;
+        if (c < Runeself) {
+            if (c == '\0') break;
+            s++;
+            continue;
+        }
+        if (!fullrune(s, (int)(es - s))) break;
+        s += chartorune(&rune, s);
+    }
+    return (int)n;
+}

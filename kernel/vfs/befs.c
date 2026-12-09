@@ -983,8 +983,9 @@ static vfs_node_t *befs_lookup(void *fs, vfs_node_t *dir, const char *name) {
     kfree(raw);
     return out;
 }
-static int64_t befs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, uint64_t n) {
-    (void)fs;
+static int64_t befs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf,
+                         uint64_t n, uint32_t flags) {
+    (void)fs; (void)flags;
     bfs_node_t *b = node ? node->private_data : NULL;
     if (!b) return -VE_INVAL;
     if (b->vfs.kind == VFS_KIND_DIR) return -VE_ISDIR;
@@ -1287,7 +1288,7 @@ static const void *befs_map_data(void *fs, vfs_node_t *node, uint64_t *size) {
     if (b->vfs.size > (8u << 20)) return NULL;
     uint8_t *copy = kmalloc(b->vfs.size);
     if (!copy) return NULL;
-    if (befs_read(NULL, node, 0, copy, b->vfs.size) != (int64_t)b->vfs.size) { kfree(copy); return NULL; }
+    if (befs_read(NULL, node, 0, copy, b->vfs.size, 0) != (int64_t)b->vfs.size) { kfree(copy); return NULL; }
     return copy;
 }
 static int befs_sync(void *fs) { (void)fs; return virtio_blk_flush(); }
@@ -1567,7 +1568,7 @@ static void selftest(void) {
     vfs_mount_t *m = NULL;
     vfs_node_t *n = NULL;
     if (!vfs_resolve(path, &m, &n)) {
-        int64_t got = m->ops->read(m->fs, n, 0, buf, 64);
+        int64_t got = m->ops->read(m->fs, n, 0, buf, 64, 0);
         if (got > 0) {
             uint64_t i = 0;
             while (i < (uint64_t)got && buf[i] >= '0' && buf[i] <= '9') boots = boots * 10 + (buf[i++] - '0');
@@ -1623,7 +1624,7 @@ static void selftest(void) {
         bzero(buf, 256);
         if (vfs_resolve(scratch, &m, &n)) fails++;
         else {
-            int64_t got = m->ops->read(m->fs, n, 0, buf, mlen);
+            int64_t got = m->ops->read(m->fs, n, 0, buf, mlen, 0);
             bool same = got == (int64_t)mlen;
             for (uint64_t i = 0; same && i < mlen; i++) if (buf[i] != (uint8_t)marker[i]) same = false;
             if (!same) { fails++; kprintf("[BEFS-TEST] FAIL readback\n\r"); }

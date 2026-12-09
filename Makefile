@@ -32,14 +32,18 @@ override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
 # ── userland ELF images ─────────────────────────────────────────────────
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf
 
 PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/libc.so build/system/cpurend.elf build/system/rhgdrv.dv
-TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
-LIBC_OBJ := build/system/libc/mem.o build/system/libc/malloc.o
+# libfmt/libutf join the runtime: ns_test is their first caller, and every
+# binary that links LIBC_OBJ gains print()/snprint() for free.
+LIBC_OBJ := build/system/libc/mem.o build/system/libc/malloc.o \
+	build/system/libc/utf.o build/system/libc/fmt.o \
+	build/system/libc/fmtio.o
 
 # Position-independent libc + test for the dynamic-linker regression: UCFLAGS
 # is -fno-pic -fno-pie (a static non-PIE), so the PIE side of the tree has its
@@ -48,7 +52,9 @@ LIBC_OBJ := build/system/libc/mem.o build/system/libc/malloc.o
 # ELF_DYN_BASE and the rtld relocates.
 override PICFLAGS := $(subst -fno-pic -fno-pie,-fPIC,$(UCFLAGS))
 override PICLDFLAGS := -nostdlib -shared -z max-page-size=0x1000 -z noexecstack --hash-style=sysv
-LIBC_PIC_OBJ := build/system/libc/mem-pic.o build/system/libc/malloc-pic.o
+LIBC_PIC_OBJ := build/system/libc/mem-pic.o build/system/libc/malloc-pic.o \
+	build/system/libc/utf-pic.o build/system/libc/fmt-pic.o \
+	build/system/libc/fmtio-pic.o
 
 CSRC := $(shell find kernel -name '*.c')
 ASMSRC := $(shell find kernel -name '*.asm')
@@ -278,6 +284,15 @@ build/system/sysrq_crash.c.o: system/sysrq_crash.c
 
 build/system/sysrq_crash.elf: build/system/sysrq_crash.c.o build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o build/system/sysrq_crash.c.o -o $@
+
+build/system/ns_test.c.o: system/ns_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
+
+# ns_test is the first caller of libfmt + libutf, so it links the whole libc
+# runtime (LIBC_OBJ) rather than a single object.
+build/system/ns_test.elf: build/system/ns_test.c.o $(LIBC_OBJ) build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $(LIBC_OBJ) $< -o $@
 
 $(LIBC_OBJ): build/system/libc/%.o: system/libc/%.c
 	@mkdir -p $(dir $@)

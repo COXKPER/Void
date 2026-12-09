@@ -208,14 +208,14 @@ static vfs_node_t *voidfs_lookup(void *fs, vfs_node_t *dir, const char *name) {
     if (!d || d->vfs.kind != VFS_KIND_DIR) return NULL;
     return tree_find(d, name) ? &tree_find(d, name)->vfs : NULL;
 }
-static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, uint64_t n) {
+static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, uint64_t n, uint32_t flags) {
     (void)fs; voidfs_node_t *f = node ? node->private_data : NULL;
     if (!f) return -VE_BADF;
     if (f->vfs.kind == VFS_KIND_SPECIAL) {
         if (f->special == SPECIAL_NULL) return 0;
         if (f->special == SPECIAL_POWER) return -VE_ACCES;
         if (f->special == SPECIAL_SYSRQ) return 0;
-        if (f->special == SPECIAL_TTY) return tty_read((uint64_t)(uintptr_t)buf, n > VFS_STAGING_SIZE ? VFS_STAGING_SIZE : n, 0);
+        if (f->special == SPECIAL_TTY) return tty_read((uint64_t)(uintptr_t)buf, n > VFS_STAGING_SIZE ? VFS_STAGING_SIZE : n, flags);
         if (f->special == SPECIAL_KBD) { uint64_t done = 0; while (done < n) { int ch = kbd_getchar(); if (ch < 0) break; ((uint8_t *)buf)[done++] = (uint8_t)ch; } return (int64_t)done; }
         if (f->special == SPECIAL_FB) return -VE_IO;
         if (f->special == SPECIAL_ZERO) { for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = 0; return (int64_t)n; }
@@ -310,7 +310,7 @@ void voidfs_init(void) {
     /* sysrq_crash is deliberately NOT in this manifest: it panics the kernel on
      * purpose, so a manifest that ran it could never reach the shell (and would
      * hide every suite queued behind it).  tools/test_sysrq.py launches it. */
-    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\nrespawn /boot/simshell.elf\n";
+    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"test.conf",testconf,sizeof(testconf)-1);
     /* The intentional-panic oneshot lives in its own manifest so the boot
      * suite can reach the shell and tools/test_sysrq.py can request it. */

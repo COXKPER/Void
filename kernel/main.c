@@ -20,6 +20,8 @@
 #include <dev/serial_drv.h>
 #include <dev/pci.h>
 #include <dev/display_sync.h>
+#include <fs/9p.h>
+#include <fs/ns.h>
 #include <dev/virtio_blk.h>
 #include <dev/befs.h>
 #include <dev/tty.h>
@@ -248,6 +250,13 @@ void NO_RETURN kernel_main(void) {
     /* Phase 14 TTY line-discipline self-check (synthetic bytes → tty_feed) */
     tty_selftest();
     rtc_selftest();
+
+    /* 9P2000 + namespace: the wire codec and the bind/union table are pure
+     * data structures, so their regressions run here, before the scheduler
+     * exists.  A failure prints one line per check and the boot summary at
+     * the end counts it. */
+    p9_selftest();
+    ns_selftest();
 
     idt_register_irq(0, timer_handler);
     lapic_init(100);

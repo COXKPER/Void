@@ -106,6 +106,11 @@ typedef struct process {
 
     /* IPC handle table (Phase 7 merger) */
     struct ipc_handle_table *ipc_handles;
+
+    /* Per-process bind/mount table (fs/ns.h).  Allocated on the first
+     * bind; NULL means "no mounts", which every lookup treats as the plain
+     * global mount table.  Fork gets an independent copy. */
+    struct ns_table *ns;
 } process_t;
 
 /* ── API ──────────────────────────────────────────────────────────────── */

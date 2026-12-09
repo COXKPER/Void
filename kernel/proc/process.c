@@ -24,6 +24,7 @@
 #include <void/voidfs.h>        /* VFS executable loading + fd teardown */
 #include <mm/kheap.h>
 #include <void/signal.h>
+#include <fs/ns.h>
 
 static process_t proc_table[MAX_PROCESSES];
 static pid_t_v   next_pid;
@@ -126,6 +127,7 @@ process_t *process_alloc(pid_t_v parent) {
 
         /* IPC handle table: allocated lazily on first endpoint creation */
         p->ipc_handles = NULL;
+        p->ns = NULL;   /* no binds yet: lookups use the global mount table */
 
         return p;
     }
@@ -229,6 +231,12 @@ void process_destroy(process_t *p) {
     /* Drop any service names this process registered — a dead service must
      * never stay discoverable. */
     svc_cleanup_owner(p->pid);
+
+    /* Drop the bind table: mounts are private to the process that made them.
+     * Unlike Plan 9's per-pgrp namespace, VoidOS copies on fork and frees
+     * here, so a bind dies with the process that issued it. */
+    ns_destroy(p->ns);
+    p->ns = NULL;
 
     p->state = PROC_UNUSED;
     p->pid   = -1;
@@ -621,6 +629,18 @@ isr_frame_t *process_fork_current(isr_frame_t *frame) {
          * endpoints (ids) line up with its own handle array.  No counter. */
     } else {
         c->ipc_handles = NULL;
+    }
+
+    /* ── bind table: the child gets an independent copy, so a bind() in the
+     * child never disturbs the parent's namespace.  (Plan 9 shares the pgrp
+     * namespace; a per-process copy is the safer default and matches how the
+     * voidfs tree is shared read-only.) */
+    if (p->ns) {
+        c->ns = ns_create();
+        if (!c->ns) { process_destroy(c); if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM; return frame; }
+        ns_copy(c->ns, p->ns);
+    } else {
+        c->ns = NULL;
     }
 
     /* ── dup the fd table ──────────────────────────────────────────────
