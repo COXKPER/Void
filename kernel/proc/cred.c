@@ -1,7 +1,8 @@
 /* VoidOS — Unix process credentials, implementation.
  *
  * Port provenance: see include/proc/cred.h (4.4BSD-Lite2 kern_prot.c).
- * Ported and adapted to ISO C11 for VoidOS (GPLv2).
+ * Ported and adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only); the
+ * upstream notice above still governs this port.  See LICENSE.
  */
 #include <proc/cred.h>
 #include <syscall/syscall.h>

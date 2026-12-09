@@ -6,7 +6,7 @@
  * that leaves *end pointing at the first unparsed byte), and exit() is the
  * classic "terminate with this status and never return".
  *
- * Adapted to ISO C11 for VoidOS (GPLv2).
+ * Adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only).  See LICENSE.
  */
 #ifndef VOID_USERLAND_STDLIB_H
 #define VOID_USERLAND_STDLIB_H 1

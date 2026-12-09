@@ -9,7 +9,8 @@
  *   purpose with or without fee is hereby granted, provided that the above
  *   copyright notice and this permission notice appear in all copies.
  *
- * Ported and adapted to ISO C11 for VoidOS (GPLv2).
+ * Ported and adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only); the
+ * upstream notice above still governs this port.  See LICENSE.
  *
  * Upstream's own comment (V7 echo.c) records that `-n` was later superseded
  * by the escape-honouring BSD echo; the V7 body is kept verbatim, `-n`

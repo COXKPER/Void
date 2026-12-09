@@ -1,6 +1,6 @@
 /* VoidOS — strtol/exit for ported userland utilities.
  *
- * Adapted to ISO C11 for VoidOS (GPLv2).
+ * Adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only).  See LICENSE.
  *
  * strtol follows the C standard contract rather than V7's atoi(): leading
  * whitespace and an optional sign are consumed, `base` 0 auto-detects a

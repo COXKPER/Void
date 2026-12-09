@@ -1,6 +1,6 @@
 /* VoidOS — stdio shim implementation for ported V7/BSD utilities.
  *
- * Adapted to ISO C11 for VoidOS (GPLv2).
+ * Adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only).  See LICENSE.
  *
  * Buffering policy: `fopen` returns a FILE with an empty read buffer; the
  * first getc() refills it with one sys_read.  Output is unbuffered (each

@@ -5,7 +5,7 @@
  * implementations live in system/libc/mem.c, shared by every userland
  * binary; this header is the name the vintage sources expect.
  *
- * Adapted to ISO C11 for VoidOS (GPLv2).
+ * Adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only).  See LICENSE.
  */
 #ifndef VOID_USERLAND_STRING_H
 #define VOID_USERLAND_STRING_H 1

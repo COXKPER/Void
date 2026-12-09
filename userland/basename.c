@@ -9,7 +9,8 @@
  *   purpose with or without fee is hereby granted, provided that the above
  *   copyright notice and this permission notice appear in all copies.
  *
- * Ported and adapted to ISO C11 for VoidOS (GPLv2).
+ * Ported and adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only); the
+ * upstream notice above still governs this port.  See LICENSE.
  *
  * The pointer walk is upstream's verbatim: p2 trails the last '/' seen in
  * p1, and the optional suffix is stripped from the tail only if it matches

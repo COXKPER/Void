@@ -1,7 +1,8 @@
 /* VoidOS — BSD file-descriptor semantics, implementation.
  *
  * Port provenance: see include/fs/bsd_fd.h (4.4BSD-Lite2 kern_descrip.c).
- * Ported and adapted to ISO C11 for VoidOS (GPLv2).
+ * Ported and adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only); the
+ * upstream notice above still governs this port.  See LICENSE.
  *
  * Reference anchors from the upstream file:
  *   kern_descrip.c:87   dup()      -> bsd_dup()

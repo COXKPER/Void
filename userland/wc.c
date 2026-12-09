@@ -9,7 +9,8 @@
  *   purpose with or without fee is hereby granted, provided that the above
  *   copyright notice and this permission notice appear in all copies.
  *
- * Ported and adapted to ISO C11 for VoidOS (GPLv2).
+ * Ported and adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only); the
+ * upstream notice above still governs this port.  See LICENSE.
  *
  * The counting loop is upstream's verbatim: a character is "printable" when
  * ' ' < c < 0177 (the 7-bit ASCII range the V7 console could produce), a

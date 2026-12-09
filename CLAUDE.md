@@ -6,6 +6,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **VoidOS** is a custom 64-bit x86_64 operating system implementing a **Hybrid-Microkernel** architecture. The kernel runs in Ring 0 with minimal responsibilities (PMM, VMM, Scheduler, SysCall, IPC). All drivers, filesystems, and network services run as independent Ring 3 modules.
 
+### Licensing (MUST follow)
+
+- VoidOS is **dual licensed**: `MIT OR GPL-2.0-only`. Top-level `LICENSE` is the dual grant; full texts are `LICENSES/MIT.txt` and `LICENSES/GPL-2.0.txt`. New original VoidOS files carry the SPDX form `MIT OR GPL-2.0-only`.
+- **Ported files keep their upstream license and its notice.** Adding the dual grant never relicenses upstream code: a V7 port still carries the Caldera Ancient Unix terms, a 4.4BSD port still carries the BSD 4-Clause advertising clause (which is GPL-2.0-incompatible, so the MIT option does not reach it). Every ported file's header names the upstream file, copyright, license, and the exact "what changed and why" of the adaptation.
+- Provenance header forms in use:
+  - V7 (Caldera Ancient Unix): `userland/{cat,wc,echo,basename}.c`
+  - 4.4BSD-Lite2 (BSD 4-Clause, advertising clause): `kernel/fs/bsd_fd.c`, `kernel/include/fs/bsd_fd.h`, `kernel/proc/cred.c`, `kernel/include/proc/cred.h`, `userland/head.c`
+  - Lux (MIT): `kernel/acpi/acpi.c`, and the fd/cwd discipline noted in `kernel/vfs/voidfs.c`
+  - Limine (BSD Zero Clause): `kernel/include/boot/limine.h`, `limine/` — vendored, never edited
+- Do not delete or shrink a provenance header to "tidy" a file. Cite upstream `file:line` for anything ported; never invent an upstream layout from memory.
+
 ### Architecture Constraints (MUST follow)
 
 - **Boot protocol**: Limine bootloader v9.x. Kernel receives CPU already in **64-bit Long Mode** with PAE/PML4 paging active. No 16-bit legacy code or manual mode switching.
@@ -89,7 +100,8 @@ kernel/
 │   │   └── limine.h   # Vendored Limine v9.6.7 protocol header (DO NOT EDIT)
 │   ├── dev/           # Device headers (serial.h, serial_drv.h, lapic.h, console.h)
 │   ├── mm/            # Memory management headers (pmm.h, vmm.h, kheap.h, user_mem.h)
-│   ├── proc/          # Process abstraction (process.h)
+│   ├── fs/            # Namespace + BSD fd headers (ns.h, 9p.h, bsd_fd.h)
+│   ├── proc/          # Process abstraction + credentials (process.h, cred.h)
 │   ├── sched/         # Scheduler headers (sched.h)
 │   ├── syscall/       # Syscall ABI + numbers + errno (syscall.h)
 │   └── void/          # Core kernel API:
@@ -107,6 +119,7 @@ kernel/
 │   └── user_mem.c     # User address-space: heap (brk) + anonymous mmap region
 ├── proc/
 │   ├── process.c      # Process/address-space abstraction, lifecycle, user spawn
+│   ├── cred.c         # uid/euid/gid/egid/umask (4.4BSD-Lite2 kern_prot.c rules)
 │   └── user_test.asm  # Ring-3 test blobs (raw PIC machine code, no ELF yet)
 ├── sched/
 │   └── sched.c        # Preemptive round-robin scheduler (kernel + user threads)
@@ -116,6 +129,11 @@ kernel/
 │   ├── voidfs.c       # Kernel VFS: embedded readonly tree + fd-layer syscalls
 │   ├── tmpfs.c        # Writable in-memory backend (/tmp, /var, /home)
 │   └── befs.c         # BeFS (BFS1) on /dev/vda: B+tree dirs, datastreams, bitmap
+├── fs/                # Phase 1/2: namespace + BSD fd semantics
+│   ├── ns.c           # per-process bind/union mount table (9front bindmount/cmount port)
+│   ├── 9p.c           # 9P2000 wire codec (plan9port convM2S/convS2M port)
+│   ├── 9p_selftest.c  # [9P] codec round-trip self-test (runs before the scheduler)
+│   └── bsd_fd.c       # dup/dup2/F_DUPFD/FD_CLOEXEC (4.4BSD-Lite2 kern_descrip.c port)
 ├── acpi/
 │   └── acpi.c         # Phase 14 Track B: RSDP→RSDT/XSDT walk + table list (Lux tables.c port)
 ├── dev/
@@ -129,7 +147,10 @@ system/  # freestanding Ring-3 programs/runtime; renamed from userland/
 │   └── libc/               # Phase 13 runtime: string/mem primitives + malloc
 ├── libc/
 │   ├── mem.c               # memcpy/memmove/memset/strlen/strcmp/… (byte loops, -mno-sse)
-│   └── malloc.c            # boundary-tag allocator on brk(12)/mmap(9) ABI
+│   ├── malloc.c            # boundary-tag allocator on brk(12)/mmap(9) ABI
+│   ├── fmt.c               # Plan 9 fmt vocabulary: fmtprint/fmtvprint/fmtsprint
+│   ├── fmtio.c             # fmtfdinit/fmtfdflush: fmt onto a file descriptor
+│   └── utf.c               # Rune/UTF-8 encode+decode (Plan 9 utf.c vocabulary)
 ├── crt0.S                  # Minimal entry point: stack alignment + main() + exit
 ├── init/
 │   └── main.c              # First init process: calls getpid/write/sched_yield/exit
@@ -144,6 +165,8 @@ system/  # freestanding Ring-3 programs/runtime; renamed from userland/
 ├── malloc_test.c           # Phase 13 allocator regression ([MALLOC] Done: 0 fail)
 ├── tty_test.c              # Phase 14 Track A TTY test ([TTY] Done: 0 fail)
 ├── dynamic_test.c          # Phase 14 Track C: -shared PIE → [DYNAMIC] Done: 0 fail
+├── ns_test.c               # Phase 1: bind/union namespace + fmt/utf ([ns] done: 0 fail)
+├── unix_dna_test.c         # Phase 2: 28 checks over dup/dup2/fcntl/cred/utilities ([UDNA])
 ├── ld.so/                  # Phase 14 Track C: the userland dynamic linker
 │   ├── rtld.c              # relocating linker: auxv→PT_DYNAMIC→relocs, returns AT_ENTRY
 │   ├── rtld.h              # ELF64 dyn ABI subset (4 reloc types, auxv types)
@@ -154,7 +177,20 @@ system/  # freestanding Ring-3 programs/runtime; renamed from userland/
     ├── calc.c              # first service (named endpoint, request→reply over IPC)
     ├── srv_test.c          # client with svc_lookup
     └── lifecycle_test.c    # register → discover → exit → registry-clean → lookup-fails
-└── (no user-space VFS service, fork/execve of arbitrary paths, or shared-library DSO loading yet)
+
+userland/  # Phase 2: ported V7/4.4BSD utilities + their vintage C library shims
+├── cat.c                  # V7 usr/src/cmd/cat.c port (Caldera Ancient Unix)
+├── wc.c                   # V7 wc.c port (-lwc, 7-bit printable word rule)
+├── echo.c                 # V7 echo.c port (-n)
+├── basename.c             # V7 basename.c port (dir + suffix strip)
+├── head.c                 # 4.4BSD-Lite2 head.c port (-n NUM, obsolete -NUM)
+├── include/{stdio.h,stdlib.h,string.h}
+└── libc/{stdio.c,stdlib.c}    # FILE on an fd; unbuffered putc; fopen-family subset
+
+LICENSES/
+├── MIT.txt              # MIT text (dual-license option 1)
+└── GPL-2.0.txt          # GPLv2 text (dual-license option 2)
+LICENSE                  # dual grant + third-party carve-outs (SPDX: MIT OR GPL-2.0-only)
 
 scripts/
 └── limine.cfg         # Limine boot config (kernel path, module definitions)
@@ -163,6 +199,7 @@ tools/
 ├── compiler/          # deliberately tiny Lua-like subset → FASM ELF source
 ├── mkinitrd.py        # validated input ELF → newc CPIO initrd
 ├── mkbefs.py          # builds the BeFS test volume (superblock, inodes, B+tree)
+├── bootlog.sh         # headless QEMU boot → build/boot.log (kills stale qemu first)
 ├── test_blk.py        # headless QEMU virtio-blk sector round-trip
 └── test_befs.py       # two boots on one BeFS image, asserts persistence
 
@@ -377,6 +414,23 @@ limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 - ✅ `/dev/tty` non-blocking read: `special_read` routes the TTY directly to `tty_read` with the fd's `O_NONBLOCK` flag (the flags-less `ops->read` signature cannot carry it); the voidfs `SPECIAL` macro mirrors the special id into `node->flags` so the core can identify the node.
 - ✅ `tools/test_sysrq.py`: two-phase QEMU regression — phase 1 boots the suite and requires the `[SYSRQ]` verdict plus observable `m`/`t`/`s` dump lines; phase 2 boots again and the `sysrq_crash.elf` oneshot writes `c`, requiring the panic banner, SysRq message, a 16-digit RIP and the stack trace on COM1.
 
+**DNA track Phase 1 — Plan 9 namespace: bind, union mounts, 9P2000, libfmt/libutf (COMPLETE):**
+*(Separate numbering from the bootstrap/feature phases above: this is the "Unix DNA" track, Phase 1 of 2.)*
+- ✅ Per-process mount table (`kernel/fs/ns.c`, `kernel/include/fs/ns.h`): `ns_bind(ns, from, to, flags)` adds one union member; `flags & 3` is `MREPL`/`MBEFORE`/`MAFTER` and `NS_MCREATE` is the create bit, anything outside `NS_MMASK` is `-VE_INVAL`. Ported from 9front `sysfile.c` `bindmount()` and `chan.c` `cmount()` — the `Mhead`/`Mount` chain becomes a table keyed by the *path* of the mount point, so resolution substitutes at the mount point and table order **is** union order. `ponytail:` path-keyed rather than inode-keyed; upgrade when the VFS exposes node identity.
+- ✅ **bind argument order is `bind(new, old, flags)`** (Plan 9 convention: new is mounted onto old). The internal table records `from` = mount point, `to` = mounted object, which is the reverse of the call order — do not "fix" this, and do not reorder the syscall args to match the table.
+- ✅ `kernel/fs/9p.c` + `kernel/include/fs/9p.h`: 9P2000 wire codec (little-endian on the wire regardless of host, 16-bit counted strings, self-describing message size) ported from plan9port `conv{S2M,M2S,D2M,M2D}.c` / `fcall.h`. 9P2000 only: no `.u` extension fields, no `Topenfd`. Decode aliases strings into the caller's buffer exactly as `convM2S` does, so the buffer must outlive the `Fcall`.
+- ✅ Self-tests run before the scheduler: `[9P] selftest: 0 fail(s)` and `[NS] selftest: 0 fail(s)`.
+- ✅ `system/libc/fmt.c` / `fmtio.c` / `utf.c` (Plan 9 fmt vocabulary, Rune-based UTF-8) and `system/ns_test.c` (`[ns] done: 0 fail(s)`) drive the whole thing from Ring 3.
+
+**DNA track Phase 2 — Unix DNA: BSD fd semantics, credentials, V7/4.4BSD utilities (COMPLETE):**
+- ✅ `kernel/fs/bsd_fd.c` (`bsd_dup`, `bsd_dup2`, `bsd_fddup`, `bsd_fd_getfd`/`setfd`, `bsd_fd_close_on_exec`) anchors to 4.4BSD-Lite2 `kern_descrip.c:87/120/310/495/186`. `dup`/`dup2`/`F_DUPFD` share the open file through `bsd_finishdup`, so the **file offset is shared, not copied**. `fd_entry_t.fdflags` holds per-slot `FD_CLOEXEC`, and `bsd_finishdup` clears it on the new slot, exactly as BSD's `fdexecve`/`finishdup` do.
+- ✅ `kernel/proc/cred.c` (`cred_init`, `cred_copy`, `sys_setuid`, `sys_setgid`, `sys_umask`): per-process `ruid/euid/rgid/egid/umask` on `process_t`, copied on fork. `setuid`/`setgid` follow the BSD `kern_prot.c` rule — root may drop to any id, non-root may not raise back to 0.
+- ✅ Syscall numbers are Linux-compatible: `dup 32`, `dup2 33`, `fcntl 72`, `getuid 102`, `geteuid 107`, `getgid 104`, `getegid 108`, `setuid 105`, `setgid 106`, `umask 95`. `fcntl` covers `F_DUPFD`/`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`; `FD_CLOEXEC` is 1 and `F_SETFD` stores only bit 0.
+- ✅ Five utilities ported from the real sources, each with its provenance header: `userland/{cat,wc,echo,basename}.c` (V7, `' ' < c < 0177` printable rule kept verbatim) and `userland/head.c` (4.4BSD, `-n NUM` plus the obsolete `-NUM` form). V7 `cat`'s `st_dev`/`st_ino` self-clobber guard is dropped: VoidOS has no `fstat` yet.
+- ✅ Vintage-shaped stdio/stdlib shims (`userland/include/stdio.h`, `userland/libc/stdio.c`, `userland/include/stdlib.h`, `userland/libc/stdlib.c`): a `FILE` holding an fd plus a read buffer, `getc`/`putc`/`fgets`/`fputs`/`ungetc`/`printf`/`fprintf`/`vfprintf` on `vsnprint`, and a full-contract `strtol` (auto base, `*end`). **Output is deliberately unbuffered** — each `putc` is one `sys_write` — because the regression compares exact byte streams and interleaving with other processes matters more than syscall count. `ponytail:` add an output buffer when a shared console discipline exists.
+- ✅ Two loader bugs surfaced while wiring argv and are fixed in `kernel/elf/elf.c`: `execve` captured argv from the *new* space after the cr3 swap (so every program saw `argc == 0`), and the stack laid strings below `rsp` where `main` immediately clobbered them. Both are design decisions #24/#25.
+- ✅ `system/unix_dna_test.c` (28 assertions, `[UDNA] done: 0 fail(s)`): the CLOEXEC sweep is observed by re-executing the test image in `cloexec-probe` mode (the only way to see a descriptor table from inside a fresh image), and each utility is driven through fork + `dup2(stdout)` + `execve` + `wait4` with its stdout redirected into a tmpfs file, so the assertion is on the exact byte stream.
+
 ## Key Design Decisions
 
 1. **Single source of truth for boot info**: Only `boot.c` includes `<boot/limine.h>`. All other kernel code reads from the `g_boot` singleton defined in `<void/boot.h>`. This isolates the Limine protocol as an implementation detail.
@@ -425,3 +479,7 @@ limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 22. **The userland allocator is a boundary-tag/arena design, deliberately chose two "boring" structures and one hard correctness bar** (`userland/libc/malloc.c`): the two pre-approved design decisions — **(a)** 16-byte-aligned boundary tags (each block carries a `btag_t{size,flags}` header *and*, when free, a mirrored footer; the PREV bit + footer make left-coalescing safe because a footer only exists before a free block) and **(b)** arena-via-init-latch (the first allocation latches `a_start`/`a_end` from a pure `sbrk(0)` read — never the kernel moving the break — and growth happens in page-aligned chunks by extending the top free block in place). Three follow-on decisions were forced by the surrounding kernel: **(c)** *mmap for large allocations* (`≥128 KiB`, tagged `B_MMAP`, released whole by `free()`) so a single big allocation can't fragment the shared brk arena — this is only sound because Void's `sys_mmap` is private-anonymous-only and `free()` branches on the tag; **(d)** *realloc grows by allocate→copy→free* (original preserved on allocation failure, the §16 hard requirement) with in-place grow deliberately deferred — "boring over clever"; and **(e)** *eager everything* — the allocator is plain process-local statics, so eager-copy fork (decision #13) and atomic-scratch exec (decision #14) need no locking or re-init, and a `malloc_selfcheck()` free-list walk gives the suite a deterministic invariant to assert between phases. **Why this shape**: the boundary-tag/free-list is the smallest structure that gives both first-fit reuse and coalescing with no extra metadata pass; the init-latch avoids a kernel breaking-API change and keeps `malloc` correct across brk-shrink; and, critically, style stayed boring — no size classes, no tcache, no per-thread arenas, no TLS. `malloc(0)`, `free(NULL)` and double-free are all deterministic and documented (§11 contract); the double-free is a loud exit, not UB. **Why not COW/tcache/etc.**: those all need threads, refcounting, or a user-PF handler Void doesn't have; a first-fit boundary-tag allocator is the correct, sufficient implementation for few short-lived processes today. All state is process-local, so fork (eager page copy) and exec (fresh .bss) reset it for free. **Known simplifications, marked `ponytail:` in the source**: no fast path/TLS, no in-place realloc growth — add when profiling calls for it.
 
 23. **Dynamic linking is kernel-runs-interp + userland-rtld, single-image by constraint, deterministic base by design** (`kernel/elf/elf.c` `elf_load_interp()`, `userland/ld.so/rtld.c`): Void's championed shape — the spec's preferred one — is that the *kernel* sees a `PT_INTERP` and hands control to a *userland* dynamic linker rather than relocating in-ring-0. So: the kernel's `elf_validate` now accepts `ET_DYN` alongside `ET_EXEC`, parses `PT_INTERP`/`PT_DYNAMIC`, loads the PIE at `ELF_DYN_BASE=0x40000000` (1 GiB — fixed, non-ASLR, above every test binary, far below the stack), seeds a **full System V initial stack** (`[argc][argv][NULL][envp][NULL][auxv pairs][AT_NULL]` with `AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY` — the same frame a real kernel hands a dynamic executable, so the rtld and any future libc consume the standard ABI), then runs the named interpreter: `elf_load_interp()` loads the embedded `ld-void.so` (a *statically linked ET_EXEC* at 0x400000 with its own entry — it must be loadable with no linker of its own) into the same address space via a segments-only helper that deliberately does **not** rebuild the stack, and jumps there. The rtld is a *relocating* linker, not a loader: it walks `AT_PHDR→PT_DYNAMIC`, applies every relocation in place against the image's own dynsym (RELATIVE, GLOB_DAT, JUMP_SLOT, and R_X86_64_64 — the four types the toolchain emits for a `-shared` "shared object that is the whole program"), reports `DT_NEEDED` but refuses imports it cannot resolve (loud exit, never a silent NULL), and returns `AT_ENTRY` to an asm stub that jumps with RSP restored to the kernel's exact frame. **Why single-image**: Void has no writable filesystem and no file-backed mmap, so a DSO has nothing to be *loaded from* — every dynamic symbol the program needs is linked into the same `-shared` image, and the four reloc types all name in-image symbols the single-object rtld can resolve. **Why `-shared` as the PIE recipe**: `ld -nostdlib -shared` + an explicit `.interp` section produces *both* `PT_INTERP` (the kernel's handover key) *and* the full reloc surface in one object — no boundary between program and DSO because there is only one object. **Why a deterministic base and not ASLR**: Void has no entropy source worth the name and a single boot path; a fixed 1 GiB base keeps PIE execution byte-identical to ET_EXEC while earning the PIE's reloc/`-fPIC` benefits. **Lux classification**: Lux has **no** dynamic linker and **no** ET_DYN loader — `kernel/elf/elf.c` is entirely Void-native (the `-shared` whole-program idea is the classic glibc `ld` pattern, not Lux). BRING — the System V initial-frame/auxv *layout* (the ABI any OS must seed); PORT — nothing (there is no Lux loader file to port); REFERENCE — real DSO-load + symbol scope across objects once file-backed mmap and a writable FS exist (`ponytail:` in `rtld.c` marks it); SKIP — lazy binding/`_dl_runtime_resolve`, TLS, IRELATIVE — none exist in Void's toolchain emission today.
+
+24. **execve must capture argv out of the caller's *live* address space, before the page-table swap** (`kernel/elf/elf.c` `elf_argv_capture()`, `kernel/proc/process.c` execve path): The Phase 2 loader read `uargv` while building the new stack, i.e. after `scratch.cr3` was installed — so `copy_from_user` walked the *new* space and every program got `argc == 0`. The fix is a separate step: `elf_argv_capture(p, uargv, &av)` runs against the caller's still-installed cr3 and copies the pointer array **and** every string into a kernel-side `elf_argv_t` (`ELF_ARGV_MAX` 32 elements, `ELF_ARGV_STR_MAX` per element, `ELF_ARGV_MAX_LEN` 1024 total). `elf_load_into_process()` now takes `const elf_argv_t *`, and the kernel's own spawn path passes `NULL`, which `setup_user_stack` turns into the single `"program"` fallback. The bounding is deliberate: a hostile `argv` must not be able to make the kernel hold unbounded state, so an over-long element truncates the vector there rather than failing the exec. **Why a record and not a stack-relative fix**: any design that keeps `uargv` a user pointer is wrong by construction once cr3 changes, and `process_destroy_user_space(&scratch)` on failure must still run without the old space. `elf_argv_t` is plain kernel bytes, so it outlives the swap.
+
+25. **The initial stack puts strings at the top and the word frame below them** (`kernel/elf/elf.c` `setup_user_stack()`): The first cut laid the argv strings *below* the frame, i.e. below the final `rsp` — which is the growth area for the first call the program makes, so `main` clobbered its own argv before reading it. The layout is now System V: `str_base = (USER_STACK_TOP - argv_bytes) & ~0xF`, `rsp = (str_base - n_words * 8) & ~0xF`, so strings occupy the highest addresses and the `[argc][argv…][NULL][envp NULL][auxv pairs][AT_NULL]` frame sits beneath them. Three checks keep it honest: `n_words` is computed and compared against the emitted word count (`w != n_words` returns `ELF_ERR_INVAL`), `uwrite()` is page-boundary aware so a string straddling a page cannot corrupt a neighbour, and the fallback path fixes `argv_bytes` to `sizeof(fallback)` so the arithmetic is identical for `argc == 1`. `AT_PHDR/PHENT/PHNUM/ENTRY/BASE/PAGESZ` are emitted as before — the rtld (decision #23) depends on them.

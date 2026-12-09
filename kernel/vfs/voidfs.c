@@ -1,4 +1,18 @@
-/* VoidOS — read-only initramfs-backed voidfs backend. */
+/* VoidOS — read-only initramfs-backed voidfs backend.
+ *
+ * Port provenance: luxOS (MIT, Copyright (c) 2024 luxOS authors) — not a file
+ * port, an architecture port.  Lux's kernel has no VFS: every file syscall in
+ * its `file.c` forwards over IPC to a user-space server (lumen), so there is
+ * no vnode/backend/path-walker to copy.  What came from Lux:
+ *   kernel/io.c    openIO()/closeIO()  -> the fd-slot discipline below
+ *   kernel/cwd.c   cwd-prefix resolution -> vfs resolve relative paths
+ *   kernel/file.c  FileDescriptor{position,refcount,id} -> the per-open shape
+ *                  (vfs_file_t holds position + refcount, never a copy)
+ *   kernel/cwd.c   the kernel-side cwd field -> process_t.cwd
+ * Lux is MIT; the fd-slot/refcount discipline is adapted, not translated.
+ * Ported and adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only); the
+ * upstream notice above still governs this port.  See LICENSE.
+ */
 #include <void/voidfs.h>
 #include <void/vfs_internal.h>
 #include <proc/process.h>

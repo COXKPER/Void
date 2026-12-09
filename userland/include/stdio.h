@@ -7,7 +7,7 @@
  * holding an fd plus a read buffer) follows 4.4BSD-Lite2
  * usr/src/sys/../include/stdio.h, reduced to what freestanding code needs.
  *
- * Adapted to ISO C11 for VoidOS (GPLv2).
+ * Adapted to ISO C11 for VoidOS (MIT OR GPL-2.0-only).  See LICENSE.
  */
 #ifndef VOID_USERLAND_STDIO_H
 #define VOID_USERLAND_STDIO_H 1
