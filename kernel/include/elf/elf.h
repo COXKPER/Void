@@ -94,6 +94,29 @@ typedef enum {
  * the kernel spin. */
 #define ELF_MAX_PHNUM   64
 
+/* ── captured argv ───────────────────────────────────────────────────────
+ * execve must read argv out of the *calling* address space, because the
+ * loader builds the initial stack for a brand-new one.  Capturing into a
+ * kernel-side record first is what makes that ordering safe: the vectors are
+ * bounded copies, taken while the old page tables are still live. */
+#define ELF_ARGV_MAX      32
+#define ELF_ARGV_STR_MAX  128
+#define ELF_ARGV_MAX_LEN  1024     /* total bytes of all strings + NULs */
+
+typedef struct {
+    uint32_t count;                         /* entries in str[]            */
+    uint64_t bytes;                         /* total strlen+1             */
+    char     str[ELF_ARGV_MAX][ELF_ARGV_STR_MAX];
+} elf_argv_t;
+
+/* Copy the user argv vector `uargv` (an array of char* terminated by NULL,
+ * as execve receives it) out of `from`'s address space into `av`.  Every
+ * pointer and byte is validated; a bad pointer yields an empty capture
+ * (av->count == 0), which the loader turns into the single-"program" default
+ * rather than an -EFAULT — execve historically tolerates a missing argv. */
+struct process;
+void elf_argv_capture(struct process *from, uint64_t uargv, elf_argv_t *av);
+
 /* ── loader context ──────────────────────────────────────────────────────
  * Filled in by elf_validate() and consumed by elf_load_into_process().
  * `image` points at a kernel-owned buffer: the loader never dereferences
@@ -141,10 +164,12 @@ elf_status_t elf_validate(const void *image, uint64_t size, elf_loader_t *ctx);
  * caller owns cleanup (process_destroy tears down everything recorded).
  *
  * Shaped so a future execve() can call it against a fresh address space
- * without changing this interface. */
+ * without changing this interface.  `uargv` is the user-space argv vector
+ * execve received (Linux arg order), or 0 for the single-"program" default. */
 struct process;
 elf_status_t elf_load_into_process(const elf_loader_t *ctx, struct process *p,
-                                   uint64_t *out_entry, uint64_t *out_rsp);
+                                   const elf_argv_t *argv, uint64_t *out_entry,
+                                   uint64_t *out_rsp);
 
 /* Highest byte offset (vaddr + memsz) over the image's PT_LOAD segments,
  * not page-aligned.  Callers use this to place the initial heap break just

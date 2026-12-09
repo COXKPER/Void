@@ -1,0 +1,15 @@
+/* VoidOS — <string.h> for ported userland utilities
+ *
+ * The ported V7/BSD sources include <string.h> (or <strings.h> in the oldest
+ * ones) and use only strlen/strcmp/strcpy/strncpy/memset/memcpy.  The
+ * implementations live in system/libc/mem.c, shared by every userland
+ * binary; this header is the name the vintage sources expect.
+ *
+ * Adapted to ISO C11 for VoidOS (GPLv2).
+ */
+#ifndef VOID_USERLAND_STRING_H
+#define VOID_USERLAND_STRING_H 1
+
+#include <libc/string.h>
+
+#endif /* VOID_USERLAND_STRING_H */

@@ -325,21 +325,85 @@ static elf_status_t copy_segment_data(process_t *p, const elf_loader_t *ctx,
     return ELF_OK;
 }
 
-/* ── initial user stack ──────────────────────────────────────────────────
+/* ── initial user stack ──────────────────────────────────────────────
  * Full System V AMD64 initial frame, seeded word-by-word through the HHDM:
  *
- *   [ argc ] [ argv[0] ] [ NULL ] [ envp=NULL ] [ auxv AT_* pairs ] [ AT_NULL ]
+ *   [ argc ] [ argv[0..argc-1] ] [ NULL ] [ envp NULL ] [ auxv AT_* ] [ AT_NULL ]
  *
- * argv[0] is a NUL-terminated string written just below the word frame (the
- * classic "strings live at the bottom of the initial stack" layout).  A static
- * crt0 ignores the frame entirely, so every ET_EXEC test stays compatible;
- * the rtld reads AT_PHDR/AT_PHNUM/AT_BASE from here to relocate the main
- * binary.  AT_BASE is ELF_DYN_BASE for ET_DYN and 0 for ET_EXEC.
+ * The argv strings live just below the word frame (the classic "strings at
+ * the bottom of the initial stack" layout).  A static crt0 ignores the frame
+ * entirely, so an ET_EXEC test that never declares main(argc, argv) is
+ * unaffected; the rtld reads AT_PHDR/AT_PHNUM/AT_BASE from here to relocate
+ * the main binary.  AT_BASE is ELF_DYN_BASE for ET_DYN and 0 for ET_EXEC.
  *
- * ponytail: argv/envp are a fixed one-element vector — real argv arrives when
- * execve() grows a user-supplied vector; nothing here needs reshaping then. */
+ * `av` is the argv capture execve took from the *caller's* address space
+ * (elf_argv_capture), so no user pointer is dereferenced here: by the time
+ * this runs the new page tables are already the ones installed, and the
+ * caller's argv pages are gone.  An empty capture falls back to a single
+ * "program" element, which is what every pre-argv caller (init, simshell,
+ * forkexec_test) passes today. */
+/* Local strlen: elf.c links into the freestanding kernel, so no libc. */
+static uint64_t kl(const char *s) {
+    uint64_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
+/* Copy `n` bytes of `src` into the process's user memory at `va`, going
+ * through the HHDM.  Returns false when the page is not mapped. */
+static bool uwrite(process_t *p, uint64_t va, const void *src, uint64_t n) {
+    const uint8_t *s = src;
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t cur    = va + done;
+        uint64_t offset = cur & (PAGE_SIZE - 1);
+        uint64_t chunk  = PAGE_SIZE - offset;
+        if (chunk > n - done) chunk = n - done;
+
+        uint64_t phys = vmm_virt_to_phys((uint64_t *)p->cr3, cur);
+        if (!phys) return false;
+        uint8_t *d = (uint8_t *)(phys + g_boot.hhdm_offset);
+        for (uint64_t i = 0; i < chunk; i++) d[i] = s[done + i];
+        done += chunk;
+    }
+    return true;
+}
+
+/* ── elf_argv_capture ───────────────────────────────────────────────────
+ * Read the caller's argv vector out of `from`'s live address space.  That
+ * must happen *before* execve swaps page tables, which is why the capture is
+ * a separate step rather than an argument to setup_user_stack (which runs
+ * against the new space).  Every element is bounded to ELF_ARGV_STR_MAX so a
+ * hostile argv cannot make the kernel hold unbounded state; an over-long
+ * element truncates the vector there, exactly like a too-large total. */
+void elf_argv_capture(process_t *from, uint64_t uargv, elf_argv_t *av) {
+    av->count = 0;
+    av->bytes = 0;
+    if (!from || !uargv) return;
+
+    for (uint32_t i = 0; i < ELF_ARGV_MAX; i++) {
+        uint64_t slot;
+        if (!copy_from_user(from, &slot, uargv + i * 8, 8)) return;
+        if (!slot) return;
+        uint64_t n = 0;
+        for (; n + 1 < ELF_ARGV_STR_MAX; n++) {
+            char c;
+            if (!copy_from_user(from, &c, slot + n, 1)) return;
+            av->str[av->count][n] = c;
+            if (!c) break;
+        }
+        if (n + 1 >= ELF_ARGV_STR_MAX) {
+            av->str[av->count][ELF_ARGV_STR_MAX - 1] = 0;   /* truncate */
+            n = ELF_ARGV_STR_MAX - 1;
+        }
+        if (av->bytes + n + 1 > ELF_ARGV_MAX_LEN) return;
+        av->bytes += n + 1;
+        av->count++;
+    }
+}
+
 static elf_status_t setup_user_stack(process_t *p, const elf_loader_t *ctx,
-                                     uint64_t *out_rsp) {
+                                     const elf_argv_t *av, uint64_t *out_rsp) {
     uint64_t flags = VMM_WRITE | (nx_ok ? VMM_NX : 0);
 
     for (uint64_t off = 0; off < USER_STACK_SIZE; off += PAGE_SIZE)
@@ -351,37 +415,52 @@ static elf_status_t setup_user_stack(process_t *p, const elf_loader_t *ctx,
     enum { AT_NULL = 0, AT_PHDR = 3, AT_PHENT = 4, AT_PHNUM = 5,
            AT_PAGESZ = 6, AT_BASE = 7, AT_ENTRY = 9 };
 
-    static const char argv0[] = "program";
-    const uint64_t argv0_len = sizeof(argv0);          /* incl. NUL */
+    /* ── argv: already captured by the caller, or the single default ──── */
+    const char *args[ELF_ARGV_MAX];
+    uint32_t argc = av ? av->count : 0;
+    uint64_t argv_bytes = av ? av->bytes : 0;
+    static const char fallback[] = "program";
+    if (argc == 0) {
+        args[0] = fallback;
+        argc = 1;
+        argv_bytes = sizeof(fallback);
+    } else {
+        for (uint32_t i = 0; i < argc; i++) args[i] = av->str[i];
+    }
 
-    /* Words: argc, argv[0], argv NUL, envp NUL, then 7 auxv pairs. */
-    const uint64_t n_words = 4 + 2 * 7;
-    uint64_t rsp = (USER_STACK_TOP - n_words * 8) & ~0xFULL;
+    /* ── lay out: strings at the top, the word frame below them ────────
+     * System V puts the argument strings at the *highest* addresses and the
+     * frame (argc, argv[], NULL, envp[], auxv) below them.  Anything placed
+     * below RSP is the growth area for every call the program makes, so a
+     * string there is silently overwritten before main() reads it. */
+    uint64_t n_words = 1 + (uint64_t)argc + 1 + 1 + 2 * 7;
+    uint64_t str_base = (USER_STACK_TOP - argv_bytes) & ~0xFULL;
+    uint64_t rsp = (str_base - n_words * 8) & ~0xFULL;
+    uint64_t argv_va[ELF_ARGV_MAX];
+    uint64_t off = str_base;
+    for (uint32_t i = 0; i < argc; i++) {
+        uint64_t len = (uint64_t)kl(args[i]) + 1;
+        if (!uwrite(p, off, args[i], len)) return ELF_ERR_NOMEM;
+        argv_va[i] = off;
+        off += len;
+    }
 
-    /* argv0 string sits just below the word frame, 16-byte aligned.  Both it
-     * and the frame are inside the top stack page, which is mapped above. */
-    uint64_t str_va = (rsp - argv0_len) & ~0xFULL;
-    uint64_t str_phys = vmm_virt_to_phys((uint64_t *)p->cr3, str_va);
-    if (!str_phys) return ELF_ERR_NOMEM;
-    uint8_t *sdst = (uint8_t *)(str_phys + g_boot.hhdm_offset);
-    for (uint64_t i = 0; i < argv0_len; i++) sdst[i] = (uint8_t)argv0[i];
-
-    uint64_t phys = vmm_virt_to_phys((uint64_t *)p->cr3, rsp);
-    if (!phys) return ELF_ERR_NOMEM;
-    uint64_t *slot = (uint64_t *)(phys + g_boot.hhdm_offset);
-
+    uint64_t words[1 + ELF_ARGV_MAX + 1 + 1 + 2 * 7];
     uint64_t w = 0;
-    slot[w++] = 1;                              /* argc                     */
-    slot[w++] = str_va;                         /* argv[0]                  */
-    slot[w++] = 0;                              /* argv NULL terminator     */
-    slot[w++] = 0;                              /* envp[0] = NULL           */
-    slot[w++] = AT_PHDR;   slot[w++] = ctx->phdr;          /* biased phdr VA */
-    slot[w++] = AT_PHENT;  slot[w++] = sizeof(Elf64_Phdr);
-    slot[w++] = AT_PHNUM;  slot[w++] = ctx->ehdr->e_phnum;
-    slot[w++] = AT_ENTRY;  slot[w++] = ctx->entry + ctx->base;
-    slot[w++] = AT_BASE;   slot[w++] = ctx->base;   /* ELF_DYN_BASE, or 0   */
-    slot[w++] = AT_PAGESZ; slot[w++] = PAGE_SIZE;
-    slot[w++] = AT_NULL;   slot[w++] = 0;
+    words[w++] = argc;
+    for (uint32_t i = 0; i < argc; i++) words[w++] = argv_va[i];
+    words[w++] = 0;                             /* argv NULL terminator     */
+    words[w++] = 0;                             /* envp[0] = NULL           */
+    words[w++] = AT_PHDR;   words[w++] = ctx->phdr;
+    words[w++] = AT_PHENT;  words[w++] = sizeof(Elf64_Phdr);
+    words[w++] = AT_PHNUM;  words[w++] = ctx->ehdr->e_phnum;
+    words[w++] = AT_ENTRY;  words[w++] = ctx->entry + ctx->base;
+    words[w++] = AT_BASE;   words[w++] = ctx->base;
+    words[w++] = AT_PAGESZ; words[w++] = PAGE_SIZE;
+    words[w++] = AT_NULL;   words[w++] = 0;
+    if (w != n_words) return ELF_ERR_INVAL;      /* layout self-check      */
+
+    if (!uwrite(p, rsp, words, w * 8)) return ELF_ERR_NOMEM;
 
     *out_rsp = rsp;
     return ELF_OK;
@@ -465,13 +544,14 @@ elf_status_t elf_load_interp(const elf_loader_t *ctx, process_t *p,
 
 /* ── elf_load_into_process ───────────────────────────────────────────── */
 elf_status_t elf_load_into_process(const elf_loader_t *ctx, process_t *p,
-                                   uint64_t *out_entry, uint64_t *out_rsp) {
+                                   const elf_argv_t *argv, uint64_t *out_entry,
+                                   uint64_t *out_rsp) {
     if (!ctx || !ctx->ehdr || !p || !out_entry || !out_rsp) return ELF_ERR_INVAL;
 
     elf_status_t s = elf_load_segments_only(ctx, p);
     if (s != ELF_OK) return s;
 
-    s = setup_user_stack(p, ctx, out_rsp);
+    s = setup_user_stack(p, ctx, argv, out_rsp);
     if (s != ELF_OK) return s;
 
     /* Entry: ET_DYN is relative, biased by the load base. */

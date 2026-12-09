@@ -34,6 +34,15 @@
 #define SYS_wait4       61
 #define SYS_fork        67      /* Void slot (no Linux index)          */
 #define SYS_fcntl       72      /* Linux x86_64 fcntl(2)               */
+#define SYS_dup         32      /* Linux x86_64 dup(2)                 */
+#define SYS_dup2        33      /* Linux x86_64 dup2(2)                */
+#define SYS_getuid      102
+#define SYS_geteuid     107
+#define SYS_getgid      104
+#define SYS_getegid     108
+#define SYS_setuid      105
+#define SYS_setgid      106
+#define SYS_umask       95
 #define SYS_getcwd      79
 #define SYS_chdir       80
 #define SYS_readdir     89
@@ -69,8 +78,14 @@
 #define O_DIRECTORY 0x10000
 
 /* ── fcntl commands ─────────────────────────────────────────────────── */
-#define F_GETFL 3
-#define F_SETFL 4
+#define F_DUPFD   0
+#define F_GETFD   1
+#define F_SETFD   2
+#define F_GETFL   3
+#define F_SETFL   4
+
+/* ── descriptor flags ───────────────────────────────────────────────── */
+#define FD_CLOEXEC 1
 
 /* ── struct timespec ─────────────────────────────────────────────────── */
 struct timespec {
@@ -246,6 +261,17 @@ static inline long sys_nanosleep(const struct timespec *req, struct timespec *re
 static inline long sys_fcntl(int fd, int cmd, long arg) {
     return syscall3(SYS_fcntl, fd, cmd, arg);
 }
+
+static inline long sys_dup(int fd) { return syscall1(SYS_dup, fd); }
+static inline long sys_dup2(int from, int to) { return syscall2(SYS_dup2, from, to); }
+
+static inline long sys_getuid(void)  { return syscall0(SYS_getuid); }
+static inline long sys_geteuid(void) { return syscall0(SYS_geteuid); }
+static inline long sys_getgid(void)  { return syscall0(SYS_getgid); }
+static inline long sys_getegid(void) { return syscall0(SYS_getegid); }
+static inline long sys_setuid(unsigned long uid) { return syscall1(SYS_setuid, (long)uid); }
+static inline long sys_setgid(unsigned long gid) { return syscall1(SYS_setgid, (long)gid); }
+static inline long sys_umask(unsigned long mask) { return syscall1(SYS_umask, (long)mask); }
 
 static inline long sys_write(int fd, const void *buf, size_t count) {
     return syscall3(SYS_write, fd, (long)buf, count);

@@ -25,6 +25,8 @@
 #include <mm/kheap.h>
 #include <void/signal.h>
 #include <fs/ns.h>
+#include <fs/bsd_fd.h>          /* exec-time FD_CLOEXEC sweep */
+#include <proc/cred.h>
 
 static process_t proc_table[MAX_PROCESSES];
 static pid_t_v   next_pid;
@@ -75,6 +77,7 @@ void process_init(void) {
         k->fds[i].type = FD_NONE;
     k->cwd[0] = '/';
     k->cwd[1] = '\0';
+    cred_init(&k->cred);
 
     if (k->thread) k->thread->proc = k;
 
@@ -116,10 +119,16 @@ process_t *process_alloc(pid_t_v parent) {
             p->fds[f].type   = FD_NONE;
             p->fds[f].object = NULL;
             p->fds[f].offset = 0;
+            p->fds[f].flags  = 0;
+            p->fds[f].fdflags = 0;
         }
         p->fds[0].type = FD_TTY;
         p->fds[1].type = FD_TTY;
         p->fds[2].type = FD_TTY;
+
+        /* Unix credentials: every process is born root (Uid/Gid 0, umask
+         * 022) and inherits them; fork copies, exec preserves. */
+        cred_init(&p->cred);
 
         /* every process starts in the root directory */
         p->cwd[0] = '/';
@@ -489,7 +498,10 @@ pid_t_v process_spawn_elf(const void *image, uint64_t size, pid_t_v parent) {
     if (!p) return -1;
 
     uint64_t entry, rsp;
-    es = elf_load_into_process(&ctx, p, &entry, &rsp);
+    /* A freshly forked process inherits the argv its parent exec'd it with,
+     * and the kernel spawn path has no user argv at all, so the loader's
+     * single-"program" default is exactly right here. */
+    es = elf_load_into_process(&ctx, p, NULL, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy(p);
         return (pid_t_v)es;
@@ -614,6 +626,10 @@ isr_frame_t *process_fork_current(isr_frame_t *frame) {
     c->brk_current = p->brk_current;
     c->brk_perm    = p->brk_perm;
 
+    /* Unix credentials are inherited verbatim across fork (BSD shares the
+     * cred struct; a per-process copy is the same observable behaviour). */
+    cred_copy(&c->cred, &p->cred);
+
     /* ── IPC handle table: child inherits a *copy* of the entries.  Each
      * entry points at an endpoint owned by a specific pid (probably the
      * parent), so the child sharing the target is fine; when either process
@@ -695,7 +711,8 @@ isr_frame_t *process_fork_current(isr_frame_t *frame) {
  *
  * Returns the frame.  RAX holds 0 on success, or -errno (the loader's
  * elf_status_t already is -errno shaped). */
-isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
+isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
+                                    uint64_t uargv) {
     process_t *p = process_current();
     if (!p || p->pid == 0) {
         if (frame) frame->rax = (uint64_t)(int64_t)-VE_PERM;
@@ -741,8 +758,13 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     scratch.cr3 = new_cr3;
     scratch.umap_count = 0;
 
+    /* Read argv out of the *live* space first: the loader below builds the
+     * new space's stack, and by then the caller's argv pages are gone. */
+    elf_argv_t argv;
+    elf_argv_capture(p, uargv, &argv);
+
     uint64_t entry, rsp;
-    es = elf_load_into_process(&ctx, &scratch, &entry, &rsp);
+    es = elf_load_into_process(&ctx, &scratch, &argv, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy_user_space(&scratch);   /* no upper half to preserve */
         if (frame) frame->rax = (uint64_t)(int64_t)es;
@@ -797,6 +819,12 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath) {
     frame->rip = entry_override;
     frame->rsp = rsp;
     frame->rax = 0;             /* sys_execve returns 0 on success */
+
+    /* ── close-on-exec ──────────────────────────────────────────────────
+     * BSD walks fd_ofileflags[] at exec time and closes every descriptor
+     * marked UF_EXCLOSE (kern_descrip.c:fdexecve).  The image swap has
+     * already succeeded, so this cannot leave the caller half-exec'd. */
+    bsd_fd_close_on_exec(p);
 
     bool debug_exec = false;
     const char *cmdline = g_boot.cmdline;

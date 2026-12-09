@@ -31,11 +31,20 @@ override UCFLAGS := -std=c2x -Wall -Wextra -O2 \
 
 override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 
+# ── ported Vintage Unix utilities (Phase 2 Unix DNA) ─────────────────────
+# V7 and 4.4BSD-Lite2 sources mechanically adapted to ISO C11.  UUFLAGS is
+# UCFLAGS with userland/include first, so <stdio.h>/<stdlib.h>/<string.h>
+# resolve to the vintage-shaped shims instead of the host's headers.
+override UUFLAGS := $(UCFLAGS) -Iuserland/include -Iuserland
+UU_LIBC = build/userland/libc/stdio.o build/userland/libc/stdlib.o $(LIBC_OBJ)
+UU_PROGS := build/system/cat.elf build/system/wc.elf build/system/echo.elf \
+	build/system/basename.elf build/system/head.elf
+
 # ── userland ELF images ─────────────────────────────────────────────────
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf $(UU_PROGS)
 
 PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/libc.so build/system/cpurend.elf build/system/rhgdrv.dv
-TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/unix_dna_test.elf $(UU_PROGS)
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -293,6 +302,30 @@ build/system/ns_test.c.o: system/ns_test.c
 # runtime (LIBC_OBJ) rather than a single object.
 build/system/ns_test.elf: build/system/ns_test.c.o $(LIBC_OBJ) build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $(LIBC_OBJ) $< -o $@
+
+# ── Ported Vintage Unix utilities (Phase 2) ─────────────────────────────
+# Each utility is one source file in userland/, compiled against the stdio
+# and stdlib shims, and linked with the shared libc runtime.  The link order
+# puts crt0 first so _start is the entry point.
+build/userland/libc/%.o: userland/libc/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UUFLAGS) -c $< -o $@
+
+build/system/%.c.o: userland/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UUFLAGS) -c $< -o $@
+
+$(UU_PROGS): build/system/%.elf: build/system/%.c.o $(UU_LIBC) build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $(UU_LIBC) $< -o $@
+
+# The Phase 2 regression links the same runtime the utilities use: it drives
+# them through execve and asserts their byte-exact output.
+build/system/unix_dna_test.elf: build/system/unix_dna_test.c.o $(UU_LIBC) build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $(UU_LIBC) $< -o $@
+
+build/system/unix_dna_test.c.o: system/unix_dna_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UUFLAGS) -c $< -o $@
 
 $(LIBC_OBJ): build/system/libc/%.o: system/libc/%.c
 	@mkdir -p $(dir $@)

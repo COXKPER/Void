@@ -51,6 +51,15 @@ typedef struct process process_t;
 #define SYS_ipc_close            65
 #define SYS_fork                 67   /* no Linux index; Void slot      */
 #define SYS_fcntl                72   /* Linux x86_64 fcntl(2)          */
+#define SYS_dup                  32   /* Linux x86_64 dup(2)            */
+#define SYS_dup2                 33   /* Linux x86_64 dup2(2)           */
+#define SYS_getuid               102  /* Linux x86_64 getuid(2)         */
+#define SYS_getgid               104  /* Linux x86_64 getgid(2)         */
+#define SYS_geteuid              107  /* Linux x86_64 geteuid(2)        */
+#define SYS_getegid              108  /* Linux x86_64 getegid(2)        */
+#define SYS_setuid               105  /* Linux x86_64 setuid(2)         */
+#define SYS_setgid               106  /* Linux x86_64 setgid(2)         */
+#define SYS_umask                95   /* Linux x86_64 umask(2)          */
 #define SYS_getcwd               79   /* Linux x86_64 getcwd(2)         */
 #define SYS_chdir                80
 #define SYS_readdir              89   /* Void-native (no Linux dirent)  */
@@ -78,8 +87,14 @@ typedef struct process process_t;
 #define VOID_ABI_VERSION        1
 
 /* ── fcntl commands ─────────────────────────────────────────────────── */
-#define F_GETFL 3
-#define F_SETFL 4
+#define F_DUPFD   0
+#define F_GETFD   1
+#define F_SETFD   2
+#define F_GETFL   3
+#define F_SETFL   4
+
+/* ── descriptor flags (fcntl F_GETFD/F_SETFD) ─────────────────────────── */
+#define FD_CLOEXEC 1
 
 /* ── struct timespec ─────────────────────────────────────────────────── */
 struct timespec {

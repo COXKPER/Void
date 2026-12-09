@@ -30,6 +30,8 @@
 #include <mm/pmm.h>          /* PAGE_SIZE */
 #include <elf/elf.h>         /* elf_nx_enabled() */
 #include <fs/ns.h>
+#include <fs/bsd_fd.h>       /* BSD dup/dup2/fcntl(F_GETFD/F_DUPFD)      */
+#include <proc/cred.h>       /* uid/gid/umask                            */
 
 void power_request_init(uint32_t kind);
 
@@ -729,7 +731,7 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
         return process_fork_current(frame);
 
     case SYS_execve:
-        return process_execve_current(frame, frame->rdi);
+        return process_execve_current(frame, frame->rdi, frame->rsi);
 
     case SYS_wait4:
         return process_wait_current(frame, (pid_t_v)(int32_t)frame->rdi, frame->rsi);
@@ -800,20 +802,79 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
         int32_t fd = (int32_t)frame->rdi;
         int cmd = (int)frame->rsi;
         uint64_t arg = frame->rdx;
-        if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE) {
-            frame->rax = (uint64_t)(-VE_BADF);
-            return frame;
+        if (!p) { frame->rax = (uint64_t)(-VE_BADF); return frame; }
+        switch (cmd) {
+        case F_DUPFD:
+            frame->rax = (uint64_t)(int64_t)bsd_fddup(p, fd, (int)arg);
+            break;
+        case F_GETFD:
+            frame->rax = (uint64_t)(int64_t)bsd_fd_getfd(p, fd);
+            break;
+        case F_SETFD:
+            frame->rax = (uint64_t)(int64_t)bsd_fd_setfd(p, fd, arg);
+            break;
+        case F_GETFL: {
+            /* Open-file status flags belong to the shared file, so a dup'd
+             * descriptor reports the same value (BSD OFLAGS(fp->f_flag)). */
+            if (fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
+                frame->rax = (uint64_t)(-VE_BADF);
+            else
+                frame->rax = (uint64_t)p->fds[fd].flags;
+            break;
         }
-        if (cmd == F_GETFL) {
-            frame->rax = (uint64_t)p->fds[fd].flags;
-        } else if (cmd == F_SETFL) {
-            p->fds[fd].flags = (uint32_t)arg;
-            frame->rax = 0;
-        } else {
+        case F_SETFL:
+            if (fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
+                frame->rax = (uint64_t)(-VE_BADF);
+            else {
+                p->fds[fd].flags = (uint32_t)arg;
+                frame->rax = 0;
+            }
+            break;
+        default:
             frame->rax = (uint64_t)(-VE_INVAL);
+            break;
         }
         return frame;
     }
+
+    /* ── dup/dup2 (BSD kern_descrip.c via fs/bsd_fd.c) ─────────────────── */
+    case SYS_dup:
+        frame->rax = (uint64_t)(int64_t)bsd_dup(p, (int32_t)frame->rdi);
+        return frame;
+
+    case SYS_dup2:
+        frame->rax = (uint64_t)(int64_t)bsd_dup2(p, (int32_t)frame->rdi,
+                                                 (int32_t)frame->rsi);
+        return frame;
+
+    /* ── credentials (BSD kern_prot.c via proc/cred.c) ─────────────────── */
+    case SYS_getuid:
+        frame->rax = p ? (uint64_t)p->cred.ruid : (uint64_t)(-VE_PERM);
+        return frame;
+
+    case SYS_geteuid:
+        frame->rax = p ? (uint64_t)p->cred.euid : (uint64_t)(-VE_PERM);
+        return frame;
+
+    case SYS_getgid:
+        frame->rax = p ? (uint64_t)p->cred.rgid : (uint64_t)(-VE_PERM);
+        return frame;
+
+    case SYS_getegid:
+        frame->rax = p ? (uint64_t)p->cred.egid : (uint64_t)(-VE_PERM);
+        return frame;
+
+    case SYS_setuid:
+        frame->rax = (uint64_t)(int64_t)sys_setuid(p, (uid_t_v)frame->rdi);
+        return frame;
+
+    case SYS_setgid:
+        frame->rax = (uint64_t)(int64_t)sys_setgid(p, (gid_t_v)frame->rdi);
+        return frame;
+
+    case SYS_umask:
+        frame->rax = (uint64_t)sys_umask(p, (uint32_t)frame->rdi);
+        return frame;
 
     case SYS_lseek:
         frame->rax = (uint64_t)sys_vfs_lseek(p, (int32_t)frame->rdi,

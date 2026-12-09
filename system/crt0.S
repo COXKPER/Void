@@ -1,32 +1,37 @@
 /* libvoid — minimal crt0 entry point
  *
- * Entry point for ELF executables. Kernel maps PT_LOAD segments, sets
- * RIP=e_entry (which lands here), RSP at user stack top.
+ * Entry point for ELF executables.  The kernel maps PT_LOAD segments and
+ * builds the System V initial stack frame:
  *
- * Stack alignment (x86_64 ABI):
- *   - RSP mod 16 must equal 8 at the start of a function
- *   - CALL pushes 8 bytes, so the function sees RSP mod 16 == 0
- *   - We are the entry point, not called, so RSP mod 16 == 0 initially
- *   - main() expects to be CALLed (RSP mod 16 == 8), so we adjust
+ *     RSP -> [argc] [argv[0] .. argv[argc-1]] [NULL] [envp NULL] [auxv...]
+ *
+ * Alignment (x86_64 ABI): we are entered, not called, so RSP mod 16 == 0 at
+ * _start; a callee expects RSP mod 16 == 8 after the CALL pushes its return
+ * address.  We subtract 8 to account for the CALL itself.
+ *
+ * ABI: main takes (argc, argv) exactly as ISO C specifies, so a userland
+ * program that ignores both (every older VoidOS test) still works — the
+ * registers are simply not read.
  */
 .section .text
 .global _start
 .type _start, @function
 
 _start:
-    /* RSP mod 16 == 0 at entry. Adjust so main() sees RSP mod 16 == 8. */
+    /* RDI = argc, RSI = argv, straight from the initial stack frame. */
+    mov (%rsp), %rdi            /* argc */
+    lea 8(%rsp), %rsi           /* argv */
+
+    /* RSP mod 16 == 0 at entry.  Sub 8 so the CALL pushes the callee's
+     * return address and main sees RSP mod 16 == 8. */
     sub $8, %rsp
 
-    /* Call main(void) */
     call main
 
-    /* If main returns, exit with its return value (in EAX).
-     * SYS_exit = 60; RAX holds syscall number, RDI holds status. */
-    mov %eax, %edi          /* status in RDI */
-    mov $60, %rax           /* SYS_exit */
+    /* If main returns, exit with its value.  SYS_exit = 60, status in RDI. */
+    mov %eax, %edi
+    mov $60, %rax
     syscall
 
-    /* Never reached. */
     hlt
-
 .size _start, . - _start

@@ -1,0 +1,25 @@
+/* VoidOS — minimal stdlib surface for ported V7/BSD userland utilities
+ *
+ * `strtol` and `exit` are the only two the vintage utilities needed that
+ * libfmt/libvoid do not already provide.  The shape follows V7's
+ * usr/src/libc/gen/atof.c/getenv.c conventions (a permissive numeric parse
+ * that leaves *end pointing at the first unparsed byte), and exit() is the
+ * classic "terminate with this status and never return".
+ *
+ * Adapted to ISO C11 for VoidOS (GPLv2).
+ */
+#ifndef VOID_USERLAND_STDLIB_H
+#define VOID_USERLAND_STDLIB_H 1
+
+#include <stddef.h>
+
+/* Parse a signed long from `s` in `base` (0 or 2..36; 0 auto-detects a 0x/0
+ * prefix).  Skips leading whitespace, honours an optional sign, and stores
+ * the first unconsumed byte in *end (when end is non-NULL).  Returns 0 when
+ * no digits were consumed, exactly as the C standard requires. */
+long strtol(const char *s, char **end, int base);
+
+/* Terminate the process with `status` (never returns). */
+void exit(int status);
+
+#endif /* VOID_USERLAND_STDLIB_H */

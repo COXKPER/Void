@@ -45,8 +45,24 @@ typedef struct {
     fd_type_t   type;
     void       *object;  /* NULL for FD_SERIAL */
     uint64_t    offset;
-    uint32_t    flags;   /* O_NONBLOCK, etc. */
+    uint32_t    flags;   /* open-file status flags: O_NONBLOCK, etc.  Shared
+                          * by every descriptor that dups the same file. */
+    uint32_t    fdflags; /* per-descriptor bits: FD_CLOEXEC (BSD UF_EXCLOSE).
+                          * Never shared across a dup. */
 } fd_entry_t;
+
+/* ── credentials (4.4BSD kern_prot.c / filedesc.h) ──────────────────────
+ * VoidOS is single-user today, so every process starts as root (uid/gid 0)
+ * and the values are inherited, settable and reported but not yet used for
+ * permission decisions.  `umask` is applied at create() time by the VFS. */
+typedef uint32_t uid_t_v;
+typedef uint32_t gid_t_v;
+
+typedef struct {
+    uid_t_v ruid, euid;   /* real and effective user id                */
+    gid_t_v rgid, egid;   /* real and effective group id               */
+    uint16_t umask;       /* BSD fd_cmask: bits masked off on create   */
+} proc_cred_t;
 
 /* sys_read on a VFS fd uses a small staging buffer */
 #define VFS_STAGING_SIZE 256
@@ -82,6 +98,9 @@ typedef struct process {
 
     /* per-process descriptor table */
     fd_entry_t    fds[MAX_FDS];
+
+    /* Unix credentials, inherited by fork and preserved across exec */
+    proc_cred_t   cred;
 
     /* current working directory (absolute, no trailing slash; "/" for root).
      * Inherited by fork, unchanged by exec (Lux's cwd field follows its
@@ -186,8 +205,12 @@ isr_frame_t *process_fork_current(isr_frame_t *frame);
 /* Replace the calling process's address space with the ELF image named by
  * the user string `upath` (a kernel-resident embedded blob today).  PID and
  * fd table survive.  Returns a frame only to hand back to the trailer; the
- * caller must pass an ELF image reference where resolve 1:1. */
-isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath);
+ * caller must pass an ELF image reference where resolve 1:1.
+ *
+ * `uargv` is the user-space argv vector (Linux arg order); it lands on the
+ * new image's initial stack.  0 keeps the historical single "program" argv. */
+isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
+                                    uint64_t uargv);
 
 /* Terminate the calling process with `status`; never returns to it. */
 isr_frame_t *process_exit_current(isr_frame_t *frame, int32_t status);
