@@ -3,6 +3,9 @@
 #include <void/types.h>
 
 #define PCI_MAX_BARS 6
+/* Every function one scan found, kept so /sys (and any driver that looks up
+ * a device after boot) can enumerate them without rescanning config space. */
+#define PCI_MAX_DEVICES 32
 typedef struct pci_device {
     uint8_t bus, slot, function, header_type;
     uint16_t vendor_id, device_id, command, status;
@@ -33,4 +36,9 @@ typedef struct {
  * (the two that a split virtqueue cannot work without). */
 bool pci_virtio_locate(const pci_device_t *device, pci_virtio_caps_t *out);
 void pci_init(void);
+
+/* Devices recorded by the last pci_scan().  The array is owned by pci.c and
+ * stays valid for the life of the boot; entries are zero until a scan runs. */
+uint32_t pci_device_count(void);
+const pci_device_t *pci_device_at(uint32_t index);
 #endif

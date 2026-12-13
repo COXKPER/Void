@@ -69,6 +69,13 @@ bool pci_decode_bars(pci_device_t *d){
     }
     return true;
 }
+/* Every function a scan found, in scan order.  /sys reads it; a driver that
+ * looks a device up after boot does too, so one scan serves them all. */
+static pci_device_t g_devices[PCI_MAX_DEVICES];
+static uint32_t g_device_count;
+uint32_t pci_device_count(void){return g_device_count;}
+const pci_device_t *pci_device_at(uint32_t index){return index<g_device_count?&g_devices[index]:NULL;}
+
 static bool scan_function(uint8_t bus,uint8_t slot,uint8_t fn,pci_device_fn cb,void *ctx){
     uint32_t id=pci_config_read32(bus,slot,fn,0);uint16_t vendor=(uint16_t)id;
     if(vendor==0xffff)return true;
@@ -77,6 +84,7 @@ static bool scan_function(uint8_t bus,uint8_t slot,uint8_t fn,pci_device_fn cb,v
     d.command=read16(bus,slot,fn,4);d.status=read16(bus,slot,fn,6);d.header_type=read8(bus,slot,fn,0x0e)&0x7f;
     kprintf("[PCI] %02x:%02x.%u %04x:%04x class %02x:%02x\n\r",(uint64_t)d.bus,(uint64_t)d.slot,(uint64_t)d.function,(uint64_t)d.vendor_id,(uint64_t)d.device_id,(uint64_t)d.class_code,(uint64_t)d.subclass);
     pci_decode_bars(&d);
+    if(g_device_count<PCI_MAX_DEVICES)g_devices[g_device_count++]=d;
     if(cb)cb(&d,ctx);
     return true;
 }

@@ -151,6 +151,62 @@ int main(void) {
     long missing_dev = sys_open("/Devices/serial", O_RDONLY);
     check("Devices unknown node", 21, missing_dev, "-2", missing_dev == -2);
 
+    /* The initrd is a real tree: /lib holds the shared objects and /boot the
+     * programs.  A flattening parser would put every file in one directory,
+     * so checking that a /lib entry is absent from /boot pins the descend. */
+    long libfd = sys_open("/lib", O_RDONLY | O_DIRECTORY);
+    check("open /lib dir", 13, libfd, ">=3", libfd >= 3);
+    int lib_has_so = 0, boot_has_so = 0;
+    if (libfd >= 3) {
+        char entry[64];
+        long r;
+        while ((r = sys_readdir(libfd, entry)) > 0) {
+            unsigned long k = 0;
+            while (entry[k]) k++;
+            if (k > 3 && entry[k - 3] == '.' && entry[k - 2] == 's' &&
+                entry[k - 1] == 'o') lib_has_so = 1;
+        }
+        sys_close(libfd);
+    }
+    long bootfd = sys_open("/boot", O_RDONLY | O_DIRECTORY);
+    check("open /boot dir", 14, bootfd, ">=3", bootfd >= 3);
+    if (bootfd >= 3) {
+        char entry[64];
+        long r;
+        while ((r = sys_readdir(bootfd, entry)) > 0) {
+            unsigned long k = 0;
+            while (entry[k]) k++;
+            if (k > 3 && entry[k - 3] == '.' && entry[k - 2] == 's' &&
+                entry[k - 1] == 'o') boot_has_so = 1;
+        }
+        sys_close(bootfd);
+    }
+    check("initrd /lib has .so", 19, lib_has_so, "1", lib_has_so);
+    check("initrd /boot no .so", 20, boot_has_so, "0", !boot_has_so);
+
+    /* /sys exposes the PCI functions the scan found, one directory each. */
+    long pcidir = sys_open("/sys/bus/pci/devices", O_RDONLY | O_DIRECTORY);
+    check("open /sys pci devices", 22, pcidir, ">=3", pcidir >= 3);
+    if (pcidir >= 3) {
+        char entry[64];
+        long r = sys_readdir(pcidir, entry);
+        check("sysfs lists a pci device", 25, r, ">0", r > 0);
+        if (r > 0) {
+            char attr[96];
+            unsigned long n = 0;
+            const char *pre = "/sys/bus/pci/devices/";
+            while (*pre) attr[n++] = *pre++;
+            for (unsigned long i = 0; entry[i]; i++) attr[n++] = entry[i];
+            const char *post = "/vendor";
+            while (*post) attr[n++] = *post++;
+            attr[n] = '\0';
+            long vfd2 = sys_open(attr, O_RDONLY);
+            check("sysfs vendor readable", 23, vfd2, ">=3", vfd2 >= 3);
+            if (vfd2 >= 3) sys_close(vfd2);
+        }
+        sys_close(pcidir);
+    }
+
     long restore_cwd = sys_chdir("/etc");
     check("restore cwd", 11, restore_cwd, "0", restore_cwd == 0);
 

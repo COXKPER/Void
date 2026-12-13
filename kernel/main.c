@@ -27,6 +27,7 @@
 #include <dev/tty.h>
 #include <dev/kbd.h>
 #include <void/power.h>
+#include <void/pseudo_fs.h>
 #include <void/signal.h>
 #include <elf/elf.h>
 
@@ -224,6 +225,9 @@ void NO_RETURN kernel_main(void) {
     vfs_init_defaults();
     dev_init();
     pci_init();
+    /* /sys describes what the scan just found, so it mounts only after PCI. */
+    { int se = sysfs_mount("/sys");
+      if (se) kprintf("[VFS] sysfs mount failed (%d); using embedded /sys\n\r", (uint64_t)(int64_t)se); }
     display_sync_init();   /* Bochs DISPI flip or virtio-gpu, else RAM blit */
     /* The GPU path can only be probed once PCI is up, so adopt its surface
      * here too; gop_init() re-runs against the new base and keeps the RAM
