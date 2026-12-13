@@ -18,22 +18,17 @@
 #include <proc/process.h>
 #include <sched/sched.h>
 #include <arch/x86_64/idt.h>
-#include <dev/virtio_blk.h>
 #include <arch/x86_64/cpu.h>
-#include <void/device.h>
 #include <syscall/syscall.h>
 #include <mm/kheap.h>
 #include <mm/pmm.h>
 #include <dev/serial.h>
-#include <dev/tty.h>
-#include <dev/kbd.h>
 #include <void/boot.h>
 #include <void/acpi.h>
 #include <void/utsname.h>
 #include <void/power.h>
-#include <void/fb.h>
+#include <dev/console.h>   /* ktime_ticks */
 #include <void/vfs_internal.h>
-#include <dev/console.h>
 #include <void/kpanic.h>
 
 void power_request_init(uint32_t kind);
@@ -43,10 +38,12 @@ void power_request_init(uint32_t kind);
 #define O_RDWR 2
 #define O_ACC_MODE 3
 
-typedef enum { SPECIAL_NULL, SPECIAL_ZERO, SPECIAL_MEMINFO, SPECIAL_UPTIME,
-    SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_TTY, SPECIAL_BLOCK,
-    SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD, SPECIAL_MOUNTS, SPECIAL_SYSRQ,
-    SPECIAL_VERSION } vfs_special_t;
+/* SPECIAL_NULL is the "plain data node" sentinel.  The device nodes that
+ * used to live here (null/zero/tty/kbd/fb0/vda) are devfs's now: the embedded
+ * /dev directory stays only as the mount point devfs_mount("/dev") needs. */
+typedef enum { SPECIAL_NULL, SPECIAL_MEMINFO, SPECIAL_UPTIME,
+    SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_STATUS,
+    SPECIAL_MOUNTS, SPECIAL_SYSRQ, SPECIAL_VERSION } vfs_special_t;
 
 typedef struct voidfs_node {
     vfs_node_t vfs;
@@ -232,16 +229,12 @@ static vfs_node_t *voidfs_lookup(void *fs, vfs_node_t *dir, const char *name) {
     return tree_find(d, name) ? &tree_find(d, name)->vfs : NULL;
 }
 static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, uint64_t n, uint32_t flags) {
-    (void)fs; voidfs_node_t *f = node ? node->private_data : NULL;
+    (void)fs; (void)flags; voidfs_node_t *f = node ? node->private_data : NULL;
     if (!f) return -VE_BADF;
     if (f->vfs.kind == VFS_KIND_SPECIAL) {
         if (f->special == SPECIAL_NULL) return 0;
         if (f->special == SPECIAL_POWER) return -VE_ACCES;
         if (f->special == SPECIAL_SYSRQ) return 0;
-        if (f->special == SPECIAL_TTY) return tty_read((uint64_t)(uintptr_t)buf, n > VFS_STAGING_SIZE ? VFS_STAGING_SIZE : n, flags);
-        if (f->special == SPECIAL_KBD) { uint64_t done = 0; while (done < n) { int ch = kbd_getchar(); if (ch < 0) break; ((uint8_t *)buf)[done++] = (uint8_t)ch; } return (int64_t)done; }
-        if (f->special == SPECIAL_FB) return -VE_IO;
-        if (f->special == SPECIAL_ZERO) { for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = 0; return (int64_t)n; }
         char generated[256]; uint64_t size = special_text(f->special, generated, sizeof(generated));
         if (pos >= size) return 0;
         if (n > size - pos) n = size - pos;
@@ -249,19 +242,6 @@ static int64_t voidfs_read(void *fs, vfs_node_t *node, uint64_t pos, void *buf, 
         return (int64_t)n;
     }
     if (f->vfs.kind != VFS_KIND_REG) return -VE_ISDIR;
-    if (f->special == SPECIAL_BLOCK) {
-        uint64_t total = virtio_blk_sector_count() * 512;
-        if (pos >= total) return 0;
-        if (n > total - pos) n = total - pos;
-        uint64_t first = pos / 512, sectors = (pos % 512 + n + 511) / 512;
-        if (sectors > UINT32_MAX) return -VE_INVAL;
-        uint8_t *tmp = kmalloc(sectors * 512);
-        if (!tmp) return -VE_NOMEM;
-        int e = virtio_blk_read_blocks(first, (uint32_t)sectors, tmp);
-        if (!e) for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = tmp[pos % 512 + i];
-        kfree(tmp);
-        return e ? e : (int64_t)n;
-    }
     if (pos >= f->vfs.size) return 0;
     if (n > f->vfs.size - pos) n = f->vfs.size - pos;
     for (uint64_t i = 0; i < n; i++) ((uint8_t *)buf)[i] = (uint8_t)f->data[pos + i];
@@ -271,22 +251,9 @@ static void *voidfs_open(void *fs,vfs_node_t *node,int flags){(void)fs;(void)nod
 static int voidfs_close(void *fs,vfs_node_t *node,void *handle){(void)fs;(void)node;(void)handle;return 0;}
 static int64_t voidfs_write(void *fs, vfs_node_t *node, uint64_t pos, const void *buf, uint64_t n) {
     (void)fs; voidfs_node_t *f = node ? node->private_data : NULL;
+    (void)pos;
     if (f && f->special == SPECIAL_SYSRQ) return sysrq_write(buf, n);
-    if (!f || f->special != SPECIAL_BLOCK) return -VE_ACCES;
-    uint64_t total = virtio_blk_sector_count() * 512;
-    if (!n) return 0;
-    if (pos > total || n > total - pos) return -VE_INVAL;
-    uint64_t first = pos / 512, sectors = (pos % 512 + n + 511) / 512;
-    if (sectors > UINT32_MAX) return -VE_INVAL;
-    uint8_t *tmp = kmalloc(sectors * 512);
-    if (!tmp) return -VE_NOMEM;
-    int e = virtio_blk_read_blocks(first, (uint32_t)sectors, tmp);
-    if (!e) {
-        for (uint64_t i = 0; i < n; i++) tmp[pos % 512 + i] = ((const uint8_t *)buf)[i];
-        e = virtio_blk_write_blocks(first, (uint32_t)sectors, tmp);
-    }
-    kfree(tmp);
-    return e ? e : (int64_t)n;
+    return -VE_ACCES;
 }
 
 static int64_t voidfs_readdir(void *fs, vfs_node_t *node, uint64_t index, char *name, uint64_t cap, vfs_node_t **out) {
@@ -320,8 +287,8 @@ void voidfs_init(void) {
     if (!dev || !proc || !sys || !power || !etc || !mnt || tree_add(root, dev) || tree_add(root, proc) || tree_add(root, sys) || tree_add(sys, power) || tree_add(root, etc) || tree_add(root, mnt)) { kprintf("[VFS] FATAL: tree init failed\n\r"); return; }
 #define NODE(parent, kind, name, data, size) do { voidfs_node_t *n = new_node(kind,name,data,size); if (!n || tree_add(parent,n)) { kprintf("[VFS] FATAL: node init failed\n\r"); return; } } while (0)
 #define SPECIAL(parent,name,sp) do { voidfs_node_t *n=new_node(VFS_KIND_SPECIAL,name,NULL,0); if(!n){kprintf("[VFS] FATAL: special init failed\n\r");return;} n->special=sp; n->vfs.flags=(uint32_t)sp; if(tree_add(parent,n)){kprintf("[VFS] FATAL: special init failed\n\r");return;} } while (0)
-    SPECIAL(dev,"null",SPECIAL_NULL); SPECIAL(dev,"zero",SPECIAL_ZERO); SPECIAL(dev,"tty",SPECIAL_TTY); SPECIAL(dev,"kbd",SPECIAL_KBD); SPECIAL(dev,"fb0",SPECIAL_FB);
-    if(virtio_blk_present()){SPECIAL(dev,"vda",SPECIAL_BLOCK);voidfs_node_t *disk=tree_find(dev,"vda");disk->vfs.kind=VFS_KIND_REG;disk->vfs.size=virtio_blk_sector_count()*512;}
+    /* /dev stays empty here: devfs mounts over it (devfs_mount("/dev") in
+     * main.c) and owns every device node, built from the live registry. */
     SPECIAL(proc,"meminfo",SPECIAL_MEMINFO); SPECIAL(proc,"uptime",SPECIAL_UPTIME); SPECIAL(proc,"cmdline",SPECIAL_CMDLINE); SPECIAL(proc,"cpuinfo",SPECIAL_CPUINFO);
     SPECIAL(proc,"mounts",SPECIAL_MOUNTS);
     SPECIAL(proc,"version",SPECIAL_VERSION);
@@ -334,7 +301,7 @@ void voidfs_init(void) {
     /* sysrq_crash is deliberately NOT in this manifest: it panics the kernel on
      * purpose, so a manifest that ran it could never reach the shell (and would
      * hide every suite queued behind it).  tools/test_sysrq.py launches it. */
-    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\noneshot /boot/unix_dna_test.elf\noneshot /boot/argv_test.elf\noneshot /boot/uname_test.elf\nrespawn /boot/simshell.elf\n";
+    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\noneshot /boot/unix_dna_test.elf\noneshot /boot/argv_test.elf\noneshot /boot/uname_test.elf\noneshot /boot/devfs_test.elf\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"test.conf",testconf,sizeof(testconf)-1);
     /* The intentional-panic oneshot lives in its own manifest so the boot
      * suite can reach the shell and tools/test_sysrq.py can request it. */

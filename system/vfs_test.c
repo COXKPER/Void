@@ -148,7 +148,9 @@ int main(void) {
     check("Devices canonical cwd", 21, devcwd, "/dev", devcwd == 4 &&
           cwd[0] == '/' && cwd[1] == 'd' && cwd[2] == 'e' && cwd[3] == 'v' &&
           cwd[4] == '\0');
-    long missing_dev = sys_open("/Devices/serial", O_RDONLY);
+    /* /dev is devfs now: it holds the registry's own names, so an unknown
+     * one still has to come back -ENOENT through the alias. */
+    long missing_dev = sys_open("/Devices/nonexistent", O_RDONLY);
     check("Devices unknown node", 21, missing_dev, "-2", missing_dev == -2);
 
     /* The initrd is a real tree: /lib holds the shared objects and /boot the

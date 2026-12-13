@@ -265,7 +265,7 @@ static void builtin_lsfs(void) {
         outdec((long)info.initrd_archive_bytes);
         outs(" bytes\n");
     }
-    outs("devfs /dev: directory namespace (no device nodes mounted)\n");
+    outs("devfs /dev: device registry (vda, serial, tty, kbd, fb0, null, zero)\n");
 }
 
 /* ── external command: fork, exec the embedded image, reap ─────────────── */

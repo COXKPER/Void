@@ -199,6 +199,18 @@ uint32_t dev_probe(dev_type_t types) {
     return n;
 }
 
+/* The `idx`-th live slot in registry order, or NULL past the last one.  devfs
+ * walks 0,1,2,… until NULL to mint one node per registered device. */
+const void_device_t *dev_enumerate(uint32_t idx) {
+    uint32_t seen = 0;
+    for (uint32_t k = 0; k < DEV_MAX_DEVICES; k++) {
+        const void_device_t *slot = &g_dev_reg.devices[k];
+        if (!slot->inuse) continue;
+        if (seen++ == idx) return slot;
+    }
+    return NULL;
+}
+
 /* ── selftest (Section 8) ───────────────────────────────────────────────
  * Deterministic, no interrupts, runs from kernel_main before the scheduler.
  * Prints [DEV] PASS/FAIL lines the QEMU regression harness consumes. */

@@ -244,6 +244,10 @@ void NO_RETURN kernel_main(void) {
     virtio_blk_init();
     befs_init();   /* BFS1 volume on /dev/vda, mounted at /mnt/befs */
     serial_drv_register();
+    /* /dev is built from the registry now, so every device that should own a
+     * node (vda, serial) must be registered first. */
+    { int de = devfs_mount("/dev");
+      if (de) kprintf("[VFS] devfs mount failed (%d); using empty /dev\n\r", (uint64_t)(int64_t)de); }
     tty_init();    /* line discipline on top of the serial console */
     kbd_init();    /* PS/2 keyboard so the framebuffer console can be typed on */
 

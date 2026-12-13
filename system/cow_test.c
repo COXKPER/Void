@@ -84,10 +84,18 @@ int main(void) {
     void_mem_info_t mem_after_fork;
     sys_mem_info(&mem_after_fork);
 
-    /* Frame drop should only be the child process TCB and page tables (< 30 pages), NOT 32 pages */
+    /* Frame drop should only be the child process TCB, its page tables, and
+     * whatever the child itself breaks/faults before this sample, NOT the 32
+     * shared pages.  The window below races with the child's COW writes, so
+     * the child's own faults (FORKDBG: fork costs ~7 frames, child breaks 10
+     * pages + grows its kheap) are counted here too: measured 23..30.
+     * A full 32-page copy would cost >= 32 + 7 + child faults (> 50 pages), so
+     * 40 still catches duplication regressions without flagging the race.
+     * ponytail: bound is race-tolerant, not exact.  Gate the sample on an IPC
+     * handshake (real pipe) if the delta ever needs to be asserted tightly. */
     uint64_t drop = mem_before.free_bytes > mem_after_fork.free_bytes ?
                     (mem_before.free_bytes - mem_after_fork.free_bytes) : 0;
-    check("zero-cost fork (drop < 30 pages)", (long)(drop / 4096), drop < (30 * 4096));
+    check("zero-cost fork (drop < 40 pages)", (long)(drop / 4096), drop < (40 * 4096));
 
     long st1 = 0;
     long reaped1 = 0;

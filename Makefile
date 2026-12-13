@@ -41,10 +41,10 @@ UU_PROGS := build/system/cat.elf build/system/wc.elf build/system/echo.elf \
 	build/system/basename.elf build/system/head.elf
 
 # ── userland ELF images ─────────────────────────────────────────────────
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/uname_test.elf build/system/argv_test.elf $(UU_PROGS)
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/uname_test.elf build/system/argv_test.elf build/system/devfs_test.elf $(UU_PROGS)
 
 PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/libc.so build/system/cpurend.elf build/system/rhgdrv.dv
-TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/unix_dna_test.elf build/system/uname_test.elf build/system/argv_test.elf $(UU_PROGS)
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/unix_dna_test.elf build/system/uname_test.elf build/system/argv_test.elf build/system/devfs_test.elf $(UU_PROGS)
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -330,6 +330,13 @@ build/system/unix_dna_test.c.o: system/unix_dna_test.c
 # uname(2) regression: libfmt for the [UNAME] lines, libc string for strcmp.
 build/system/uname_test.elf: build/system/uname_test.c.o $(LIBC_OBJ) build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $(LIBC_OBJ) $< -o $@
+
+build/system/devfs_test.c.o: system/devfs_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
+
+build/system/devfs_test.elf: build/system/devfs_test.c.o build/system/crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
 
 build/system/uname_test.c.o: system/uname_test.c
 	@mkdir -p $(dir $@)

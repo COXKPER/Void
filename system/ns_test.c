@@ -145,10 +145,11 @@ int main(void) {
         sys_exit(0);
     }
     check("fork returns child", pid > 0, "want >0");
-    /* wait4() writes a 32-bit status word into a long slot; the initialiser
-     * zeroes the high bytes so the comparison sees only the kernel's word. */
+    /* wait4() returns 0 while the child is still alive (process.c:985); the
+     * child needs a tick to run its bind, so poll until it is reaped. */
     long status = 0;
-    long w = sys_wait4(pid, &status, 0);
+    long w = 0;
+    while ((w = sys_wait4(pid, &status, 0)) == 0) sys_sched_yield();
     check("child bind visible in child", w == pid && status == 0, "want 0");
 
     /* the parent's namespace must be untouched: its fork took a copy */

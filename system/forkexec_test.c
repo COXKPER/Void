@@ -118,7 +118,8 @@ int main(void) {
     /* T4: reap the child.  If it exec'd, its exit status is elf_test's:
      * elf_test exits 0 on full success, or 0x40|checks. */
     long st = 0;
-    long w = sys_wait4(c, &st, 0);
+    long w = 0;
+    while ((w = sys_wait4(c, &st, 0)) == 0) sys_sched_yield();  /* 0 = still alive */
     long reap_ok  = (w == c);                              /* reaped our child */
     long execpid_ok = (st == 0);                           /* elf_test passed */
     /* T3 re-check from the child's perspective is impossible here; the child

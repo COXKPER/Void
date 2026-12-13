@@ -120,6 +120,13 @@ int    dev_ioctl(void *inst, uint64_t req, void *arg);
  * enumerate what the registry currently holds. */
 uint32_t dev_probe(dev_type_t types);
 
+/* Enumerate: the `idx`-th live slot (0..DEV_MAX_DEVICES-1), or NULL past the
+ * last one.  devfs walks this to mint one node per registered device.  The
+ * returned entry is a pointer into the live table, valid until the device
+ * unregisters — read it at build time, do not cache it across a driver
+ * reload. */
+const void_device_t *dev_enumerate(uint32_t idx);
+
 /* ── selftest ─────────────────────────────────────────────────────────── */
 void dev_self_test(void);   /* prints [DEV] PASS/FAIL lines; add boot call */
 
