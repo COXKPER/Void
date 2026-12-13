@@ -230,6 +230,47 @@ int main(void) {
     long ts = sys_open("/hello.txt/", O_RDONLY);
     check("file slash", 10, ts, "-20", ts == -20);
 
+    /* exec resolves through the mount table, not the voidfs tree: copy a
+     * real ELF into /tmp (tmpfs) and run it from there.  A static-tree-only
+     * exec would report -ENOENT for a path that open() can clearly read. */
+    long src = sys_open("/boot/elf_test.elf", O_RDONLY);
+    long dst = src >= 3
+        ? sys_open("/tmp/vfs_exec_probe.elf", O_WRONLY | O_CREAT | O_TRUNC) : -1;
+    long copied = -1;
+    check("tmpfs create exec copy", 24, dst, ">=3", dst >= 3);
+    if (src >= 3 && dst >= 3) {
+        char block[512];
+        copied = 0;
+        for (;;) {
+            long r = sys_read(src, block, sizeof(block));
+            if (r <= 0) break;
+            if (sys_write(dst, block, (size_t)r) != r) { copied = -1; break; }
+            copied += r;
+        }
+    }
+    if (src >= 3) sys_close(src);
+    if (dst >= 3) sys_close(dst);
+    check("tmpfs exec image bytes", 24, copied, ">0", copied > 0);
+
+    if (copied > 0) {
+        long pid = sys_fork();
+        if (pid == 0) {
+            long e = sys_execve("/tmp/vfs_exec_probe.elf", 0, 0);
+            /* exec only returns on failure; report the errno and leave */
+            check("tmpfs execve", 14, e, "0", 0);
+            sys_exit(127);
+        }
+        check("exec probe fork", 16, pid, ">=0", pid >= 0);
+        /* wait4 writes a 32-bit status into the low half of the long, so a
+         * pre-set -1 would keep 0xffffffff in the upper half. */
+        long status = 0;
+        if (pid > 0) {
+            long w;
+            do { w = sys_wait4(pid, &status, 0); } while (w == 0);
+            check("tmpfs exec child", 18, status, "0", w == pid && status == 0);
+        }
+    }
+
     say_done("[VFS test] Done: ");
     return (failures == 0) ? 0 : 1;
 }

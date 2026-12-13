@@ -445,18 +445,29 @@ void *voidfs_read_file_alloc(const char *path,uint64_t *size_out) {
     if(voidfs_lookup_path(path,&n)||n->vfs.kind!=VFS_KIND_REG||!n->vfs.size)return NULL;
     uint8_t *copy=kmalloc(n->vfs.size);if(!copy)return NULL;for(uint64_t i=0;i<n->vfs.size;i++)copy[i]=(uint8_t)n->data[i];*size_out=n->vfs.size;return copy;
 }
-int64_t voidfs_read_exec_file_alloc(const char *path,void **data,uint64_t *size_out) {
-    if(!path||!data||!size_out)return -VE_INVAL;
-    *data=NULL;*size_out=0;voidfs_node_t *n=NULL;int e=voidfs_lookup_path(path,&n);if(e)return e;
-    if(n->vfs.kind==VFS_KIND_DIR)return -VE_ISDIR;
-    if(n->vfs.kind!=VFS_KIND_REG||!n->vfs.size)return -VE_NOEXEC;
-    *data=(void *)n->data;*size_out=n->vfs.size;return 0;
-}
 int64_t voidfs_exec_file(process_t *p,uint64_t upath,void **image,uint64_t *size_out) {
     if(!p||!image||!size_out)return -VE_INVAL;
     char user[VFS_PATH_MAX];int e=vfs_copy_user_path(p,upath,user,sizeof(user));if(e)return -e;if(!user[0])return -VE_NOENT;
     char path[VFS_PATH_MAX];if(user[0]!='/'&&!kstr_has_char(user,'/')){const char prefix[]="/boot/";uint64_t n=sizeof(prefix)-1;for(uint64_t i=0;i<n;i++)path[i]=prefix[i];uint64_t len=vfs_strlen(user);bool ext=len>=4&&user[len-4]=='.'&&user[len-3]=='e'&&user[len-2]=='l'&&user[len-1]=='f';if(n+len+(ext?0:4)>=sizeof(path))return -VE_NAMETOOLONG;for(uint64_t i=0;i<len;i++)path[n++]=user[i];if(!ext){path[n++]='.';path[n++]='e';path[n++]='l';path[n++]='f';}path[n]=0;}else{uint64_t len=vfs_strlen(user);for(uint64_t i=0;i<=len;i++)path[i]=user[i];}
-    char abs[VFS_PATH_MAX];if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;return voidfs_read_exec_file_alloc(abs,image,size_out);
+    char abs[VFS_PATH_MAX];if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;
+    /* Resolve through the mount table, not the voidfs tree: /tmp, /sys and
+     * anything bound later are only visible this way.  The image is copied
+     * into a heap buffer because a backend's map_data may return storage
+     * the mount can move (tmpfs returns a copy, genfs regenerates on read),
+     * and the ELF loader keeps reading it while the address space is
+     * swapped.  The caller owns the buffer. */
+    vfs_mount_t *m=NULL;vfs_node_t *n=NULL;int r=vfs_resolve_in(p,abs,&m,&n);
+    if(r)return r;
+    if(n->kind==VFS_KIND_DIR)return -VE_ISDIR;
+    if(n->kind!=VFS_KIND_REG||!m->ops->read)return -VE_NOEXEC;
+    uint64_t cap=n->size;
+    if(!cap){const void *d=m->ops->map_data?m->ops->map_data(m->fs,n,&cap):NULL;if(d){uint8_t *copy=kmalloc(cap);if(!copy)return -VE_NOMEM;for(uint64_t i=0;i<cap;i++)copy[i]=((const uint8_t *)d)[i];*image=copy;*size_out=cap;return 0;}}
+    if(!cap)return -VE_NOEXEC;
+    uint8_t *buf=kmalloc(cap);if(!buf)return -VE_NOMEM;
+    uint64_t got=0;
+    while(got<cap){int64_t k=m->ops->read(m->fs,n,got,buf+got,cap-got,0);if(k<0){kfree(buf);return k;}if(!k)break;got+=(uint64_t)k;}
+    if(!got){kfree(buf);return -VE_NOEXEC;}   /* elf_validate judges the bytes */
+    *image=buf;*size_out=got;return 0;
 }
 
 int voidfs_backend_init(vfs_node_t **root_out) {

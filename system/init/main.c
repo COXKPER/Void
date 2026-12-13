@@ -135,6 +135,10 @@ static void parse_manifest(const char *conf_path) {
         if (streq(verb, "service")) mode = MODE_SERVICE;
         else if (streq(verb, "oneshot")) mode = MODE_ONESHOT;
         else if (streq(verb, "respawn")) mode = MODE_RESPAWN;
+        /* insmod loads a module image: on this kernel a module is an ELF
+         * program, so it is the same fork+exec as a service, just named for
+         * what it is.  The kernel's spawn path decides .dv/.elf by extension. */
+        else if (streq(verb, "insmod")) mode = MODE_SERVICE;
 
         if (mode != MODE_UNUSED && path[0]) {
             entries[num_entries].mode = mode;

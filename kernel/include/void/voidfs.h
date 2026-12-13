@@ -90,7 +90,6 @@ uint64_t voidfs_initrd_bytes(void);
 uint64_t voidfs_file_bytes(void);
 bool voidfs_find_file(const char *path, const void **data, uint64_t *size);
 void *voidfs_read_file_alloc(const char *path, uint64_t *size_out);
-int64_t voidfs_read_exec_file_alloc(const char *path, void **data, uint64_t *size_out);
 int64_t voidfs_exec_file(process_t *p, uint64_t upath, void **image, uint64_t *size_out);
 void vfs_close_process_fds(process_t *p);
 void vfs_file_ref_inc(void *file);

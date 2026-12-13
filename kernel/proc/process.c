@@ -740,6 +740,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
     elf_loader_t ctx;
     elf_status_t es = elf_validate(image_bytes, image_bytes_size, &ctx);
     if (es != ELF_OK) {
+        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)es;
         return frame;
     }
@@ -750,6 +751,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
      * umap[] bookkeeping the loader writes through process_map_user(). */
     uint64_t new_cr3 = address_space_create();
     if (!new_cr3) {
+        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)-VE_NOMEM;
         return frame;
     }
@@ -769,6 +771,7 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
     es = elf_load_into_process(&ctx, &scratch, &argv, &envp, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy_user_space(&scratch);   /* no upper half to preserve */
+        kfree(image);
         if (frame) frame->rax = (uint64_t)(int64_t)es;
         return frame;
     }
@@ -781,10 +784,13 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
         es = elf_load_interp(&ctx, &scratch, &entry_override);
         if (es != ELF_OK) {
             process_destroy_user_space(&scratch);
+            kfree(image);
             if (frame) frame->rax = (uint64_t)(int64_t)es;
             return frame;
         }
     }
+    /* The whole image has been validated and loaded; nothing below reads it. */
+    kfree(image);
 
     /* New image gets a fresh heap break just past its highest byte. */
     brk_init(&scratch, elf_load_end(&ctx));
