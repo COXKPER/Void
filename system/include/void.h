@@ -58,6 +58,7 @@
 #define SYS_umount      535
 #define SYS_sync        536
 #define SYS_mount_info  537
+#define SYS_uname       193     /* Void slot: Linux uses 63 for uname */
 
 /* Plan 9 namespace: bind(2)/unbind(2) into the per-process union table
  * (kernel fs/ns.h).  Void-native numbers. */
@@ -228,6 +229,20 @@ static inline long sys_mount(const char *source, const char *target, const char 
 static inline long sys_umount(const char *target) { return syscall1(SYS_umount, (long)target); }
 static inline long sys_sync(void) { return syscall0(SYS_sync); }
 static inline long sys_mount_info(void_mount_info_t *out, size_t cap) { return syscall2(SYS_mount_info, (long)out, (long)cap); }
+
+/* ── uname(2) ───────────────────────────────────────────────────────────
+ * Linux `struct utsname` layout: six NUL-terminated 65-byte fields.  The
+ * kernel fills the whole struct, so no field needs pre-clearing. */
+struct utsname {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+    char domainname[65];
+};
+
+static inline long sys_uname(struct utsname *out) { return syscall1(SYS_uname, (long)out); }
 
 /* ── Plan 9 bind(2) ─────────────────────────────────────────────────────
  * 9front bind flags (kernel fs/ns.h).  MORDER is the low two bits; MCREATE

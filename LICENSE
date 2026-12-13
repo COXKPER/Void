@@ -60,6 +60,16 @@ terms govern whenever they are stricter:
     in LICENSES/MIT.txt; each file states exactly what was brought, ported,
     added, or skipped.
 
+  TinyCC (vendored, not linked)
+    third_party/tinycc/
+    GNU LGPL v2.1, Copyright (C) 2001-2024 Fabrice Bellard and others.
+    See third_party/tinycc/COPYING.  This is a *standalone, unmodified*
+    source import kept for a future on-target C compiler; no VoidOS object
+    links against it and it is not part of the kernel or initrd image.  It
+    therefore imposes no obligation on the dual-licensed VoidOS code, and
+    the MIT option in this dual grant does not extend to it — that tree
+    stays LGPL-2.1 on its own terms.
+
 Each of those files states its provenance inline. The VoidOS dual grant is an
 additional set of permissions for original VoidOS work, not a relicense of
 upstream code: a file that arrived under BSD 4-Clause still carries the
@@ -68,5 +78,6 @@ advertising clause, and no option here removes it.
 Full text
 ---------
 
-  LICENSES/MIT.txt       MIT License
-  LICENSES/GPL-2.0.txt   GNU General Public License, version 2, June 1991
+  LICENSES/MIT.txt                 MIT License
+  LICENSES/GPL-2.0.txt             GNU General Public License, version 2
+  third_party/tinycc/COPYING       GNU Lesser General Public License, v2.1

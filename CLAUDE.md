@@ -103,11 +103,12 @@ kernel/
 │   ├── fs/            # Namespace + BSD fd headers (ns.h, 9p.h, bsd_fd.h)
 │   ├── proc/          # Process abstraction + credentials (process.h, cred.h)
 │   ├── sched/         # Scheduler headers (sched.h)
-│   ├── syscall/       # Syscall ABI + numbers + errno (syscall.h)
+│   ├── syscall/       # Syscall ABI + numbers + errno + name table (syscall.h)
 │   └── void/          # Core kernel API:
 │       ├── types.h    # Base types, port I/O macros, compiler hints
 │       ├── boot.h     # Boot context struct (g_boot), module/mmap/fb info
 │       ├── device.h   # Device registry + instance API (Phase 11)
+│       ├── utsname.h  # One identity tuple: version numbers, sysname, release
 │       └── kpanic.h   # Panic API, panic_regs_t snapshot struct
 ├── lib/
 │   ├── kpanic.c       # kpanic() implementation (serial + fb output, font8x8)
@@ -124,7 +125,8 @@ kernel/
 ├── sched/
 │   └── sched.c        # Preemptive round-robin scheduler (kernel + user threads)
 ├── syscall/
-│   └── syscall.c      # MSR setup, user-pointer validation, syscall dispatcher
+│   ├── syscall.c      # MSR setup, user-pointer validation, syscall dispatcher
+│   └── syscall_table.c # The ABI's single name table (unknown-syscall naming)
 ├── vfs/
 │   ├── voidfs.c       # Kernel VFS: embedded readonly tree + fd-layer syscalls
 │   ├── tmpfs.c        # Writable in-memory backend (/tmp, /var, /home)
@@ -167,6 +169,7 @@ system/  # freestanding Ring-3 programs/runtime; renamed from userland/
 ├── dynamic_test.c          # Phase 14 Track C: -shared PIE → [DYNAMIC] Done: 0 fail
 ├── ns_test.c               # Phase 1: bind/union namespace + fmt/utf ([ns] done: 0 fail)
 ├── unix_dna_test.c         # Phase 2: 28 checks over dup/dup2/fcntl/cred/utilities ([UDNA])
+├── uname_test.c            # uname(2) ABI shape, identity values, EFAULT gates ([UNAME])
 ├── ld.so/                  # Phase 14 Track C: the userland dynamic linker
 │   ├── rtld.c              # relocating linker: auxv→PT_DYNAMIC→relocs, returns AT_ENTRY
 │   ├── rtld.h              # ELF64 dyn ABI subset (4 reloc types, auxv types)
@@ -483,3 +486,5 @@ limine/                # Vendored Limine v9.6.7 (git submodule, DO NOT MODIFY)
 24. **execve must capture argv out of the caller's *live* address space, before the page-table swap** (`kernel/elf/elf.c` `elf_argv_capture()`, `kernel/proc/process.c` execve path): The Phase 2 loader read `uargv` while building the new stack, i.e. after `scratch.cr3` was installed — so `copy_from_user` walked the *new* space and every program got `argc == 0`. The fix is a separate step: `elf_argv_capture(p, uargv, &av)` runs against the caller's still-installed cr3 and copies the pointer array **and** every string into a kernel-side `elf_argv_t` (`ELF_ARGV_MAX` 32 elements, `ELF_ARGV_STR_MAX` per element, `ELF_ARGV_MAX_LEN` 1024 total). `elf_load_into_process()` now takes `const elf_argv_t *`, and the kernel's own spawn path passes `NULL`, which `setup_user_stack` turns into the single `"program"` fallback. The bounding is deliberate: a hostile `argv` must not be able to make the kernel hold unbounded state, so an over-long element truncates the vector there rather than failing the exec. **Why a record and not a stack-relative fix**: any design that keeps `uargv` a user pointer is wrong by construction once cr3 changes, and `process_destroy_user_space(&scratch)` on failure must still run without the old space. `elf_argv_t` is plain kernel bytes, so it outlives the swap.
 
 25. **The initial stack puts strings at the top and the word frame below them** (`kernel/elf/elf.c` `setup_user_stack()`): The first cut laid the argv strings *below* the frame, i.e. below the final `rsp` — which is the growth area for the first call the program makes, so `main` clobbered its own argv before reading it. The layout is now System V: `str_base = (USER_STACK_TOP - argv_bytes) & ~0xF`, `rsp = (str_base - n_words * 8) & ~0xF`, so strings occupy the highest addresses and the `[argc][argv…][NULL][envp NULL][auxv pairs][AT_NULL]` frame sits beneath them. Three checks keep it honest: `n_words` is computed and compared against the emitted word count (`w != n_words` returns `ELF_ERR_INVAL`), `uwrite()` is page-boundary aware so a string straddling a page cannot corrupt a neighbour, and the fallback path fixes `argv_bytes` to `sizeof(fallback)` so the arithmetic is identical for `argc == 1`. `AT_PHDR/PHENT/PHNUM/ENTRY/BASE/PAGESZ` are emitted as before — the rtld (decision #23) depends on them.
+
+26. **The syscall ABI has one name table, and the identity tuple has one home** (`kernel/syscall/syscall_table.c`, `kernel/include/void/utsname.h`): The dispatcher stays a switch — every case has its own argument shape, so a table of function pointers would only add casts. What was missing was a *listing*: `syscall_table.c` maps number → name for every syscall in the ABI, and the default branch of the dispatcher prints the name beside the number, so a number that is defined but not implemented names itself in the log instead of printing bare digits. Adding a syscall is now three lines (SYS_x in `syscall.h`, `SY(x)` in the table, one case in the dispatcher) plus a userspace wrapper, and the table is the file to diff when auditing the surface. Separately, `VOID_KERNEL_MAJOR/MINOR/PATCH`, `sysname`, `nodename`, `machine` and `version` live once in `void/utsname.h`, and `g_utsname` (`kernel/lib/utsname.c`) is a `const` struct literal in .rodata — no init function, no lock, nothing to keep in sync. `SYS_void_info` packs the same major/minor, `SYS_uname` (193) copies the tuple, and `/proc/version` renders the same struct in prose. **Why 193 and not Linux's 63**: Linux numbers `uname` 63 and 193 is `fgetxattr`, but 63 is already Void's `ipc_send` in the Linux-compatible block, and renumbering a live IPC call to honour an unrelated Linux index would be worse than a native slot. So `uname` sits in the extension range like `void_info`/`fb_info`; the *struct* is still Linux's `struct utsname` shape (six 65-byte fields, `domainname` always empty), so a libc port needs no shim, only the number. `system/uname_test.c` pins the shape (390 bytes), every value, the cross-check against `void_info`, the `-EFAULT` gates (NULL, unmapped, and a range straddling a real hole), `/proc/version` agreement, and fork invariance.

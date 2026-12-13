@@ -29,6 +29,7 @@
 #include <dev/kbd.h>
 #include <void/boot.h>
 #include <void/acpi.h>
+#include <void/utsname.h>
 #include <void/power.h>
 #include <void/fb.h>
 #include <void/vfs_internal.h>
@@ -44,7 +45,8 @@ void power_request_init(uint32_t kind);
 
 typedef enum { SPECIAL_NULL, SPECIAL_ZERO, SPECIAL_MEMINFO, SPECIAL_UPTIME,
     SPECIAL_CMDLINE, SPECIAL_CPUINFO, SPECIAL_POWER, SPECIAL_TTY, SPECIAL_BLOCK,
-    SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD, SPECIAL_MOUNTS, SPECIAL_SYSRQ } vfs_special_t;
+    SPECIAL_FB, SPECIAL_STATUS, SPECIAL_KBD, SPECIAL_MOUNTS, SPECIAL_SYSRQ,
+    SPECIAL_VERSION } vfs_special_t;
 
 typedef struct voidfs_node {
     vfs_node_t vfs;
@@ -116,7 +118,14 @@ static void append_u64(char *b, uint64_t cap, uint64_t *n, uint64_t v) {
 }
 static uint64_t special_text(vfs_special_t kind, char *b, uint64_t cap) {
     uint64_t n = 0;
-    if (kind == SPECIAL_CMDLINE) append_text(b, cap, &n, g_boot.cmdline ? g_boot.cmdline : "");
+    if (kind == SPECIAL_VERSION) {
+        /* Same tuple SYS_uname hands out, in /proc/version prose. */
+        append_text(b, cap, &n, g_utsname.sysname); append_text(b, cap, &n, " version ");
+        append_text(b, cap, &n, g_utsname.release); append_text(b, cap, &n, " (");
+        append_text(b, cap, &n, g_utsname.version); append_text(b, cap, &n, ") ");
+        append_text(b, cap, &n, g_utsname.machine); append_text(b, cap, &n, "\n");
+    }
+    else if (kind == SPECIAL_CMDLINE) append_text(b, cap, &n, g_boot.cmdline ? g_boot.cmdline : "");
     else if (kind == SPECIAL_MEMINFO) {
         append_text(b, cap, &n, "MemTotal: "); append_u64(b, cap, &n, g_boot.total_usable_memory / 1024);
         append_text(b, cap, &n, " kB\nMemFree: "); append_u64(b, cap, &n, pmm_free_count() * PAGE_SIZE / 1024);
@@ -315,6 +324,7 @@ void voidfs_init(void) {
     if(virtio_blk_present()){SPECIAL(dev,"vda",SPECIAL_BLOCK);voidfs_node_t *disk=tree_find(dev,"vda");disk->vfs.kind=VFS_KIND_REG;disk->vfs.size=virtio_blk_sector_count()*512;}
     SPECIAL(proc,"meminfo",SPECIAL_MEMINFO); SPECIAL(proc,"uptime",SPECIAL_UPTIME); SPECIAL(proc,"cmdline",SPECIAL_CMDLINE); SPECIAL(proc,"cpuinfo",SPECIAL_CPUINFO);
     SPECIAL(proc,"mounts",SPECIAL_MOUNTS);
+    SPECIAL(proc,"version",SPECIAL_VERSION);
     SPECIAL(proc,"sysrq",SPECIAL_SYSRQ); SPECIAL(proc,"sysrq-trigger",SPECIAL_SYSRQ);
     voidfs_node_t *piddir = new_node(VFS_KIND_DIR,"1",NULL,0); if(!piddir||tree_add(proc,piddir)){kprintf("[VFS] FATAL: proc init failed\n\r");return;} SPECIAL(piddir,"status",SPECIAL_STATUS); SPECIAL(power,"state",SPECIAL_POWER);
     static const char hello[]="Hello, VoidOS!\n", test[]="This is a test file.\n", ver[]="Phase 10\n";
@@ -324,7 +334,7 @@ void voidfs_init(void) {
     /* sysrq_crash is deliberately NOT in this manifest: it panics the kernel on
      * purpose, so a manifest that ran it could never reach the shell (and would
      * hide every suite queued behind it).  tools/test_sysrq.py launches it. */
-    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\noneshot /boot/unix_dna_test.elf\nrespawn /boot/simshell.elf\n";
+    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\noneshot /boot/unix_dna_test.elf\noneshot /boot/uname_test.elf\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"test.conf",testconf,sizeof(testconf)-1);
     /* The intentional-panic oneshot lives in its own manifest so the boot
      * suite can reach the shell and tools/test_sysrq.py can request it. */

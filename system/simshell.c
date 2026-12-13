@@ -94,7 +94,7 @@ static void prompt(void) {
 
 /* ── builtins ──────────────────────────────────────────────────────────── */
 static void builtin_help(void) {
-    outs("builtins: help echo pwd cd ls cat pid ver free df lsfs PATH shutdown reboot poweroff exit\n");
+    outs("builtins: help echo pwd cd ls cat pid ver uname free df lsfs PATH shutdown reboot poweroff exit\n");
     outs("anything else is searched through PATH for an ELF image.\n");
     outs("  production PATH: /binary:/system_binary:/boot\n");
     outs("free, df, lsfs show memory, filesystem use, and mounts\n");
@@ -177,6 +177,16 @@ static void builtin_ver(void) {
     outdec(info & 0xFFFF);
     outs(" ABI ");
     outdec((long)((unsigned long)info >> 32));
+    outs("\n");
+}
+
+static void builtin_uname(void) {
+    struct utsname u;
+    if (sys_uname(&u) < 0) { say_err("uname", "identity unavailable"); return; }
+    outs(u.sysname); outs(" ");
+    outs(u.nodename); outs(" ");
+    outs(u.release); outs(" ");
+    outs(u.machine);
     outs("\n");
 }
 
@@ -293,6 +303,7 @@ static int dispatch(void) {
     else if (seq(cmd, "cat"))  builtin_cat(arg);
     else if (seq(cmd, "pid"))  builtin_pid();
     else if (seq(cmd, "ver"))  builtin_ver();
+    else if (seq(cmd, "uname")) builtin_uname();
     else if (seq(cmd, "free")) builtin_free();
     else if (seq(cmd, "df"))   builtin_df();
     else if (seq(cmd, "lsfs")) builtin_lsfs();

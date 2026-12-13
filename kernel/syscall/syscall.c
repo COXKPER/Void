@@ -32,6 +32,7 @@
 #include <fs/ns.h>
 #include <fs/bsd_fd.h>       /* BSD dup/dup2/fcntl(F_GETFD/F_DUPFD)      */
 #include <proc/cred.h>       /* uid/gid/umask                            */
+#include <void/utsname.h>    /* g_utsname: the one identity tuple        */
 
 void power_request_init(uint32_t kind);
 
@@ -366,6 +367,17 @@ bool copy_to_user(process_t *p, uint64_t udst, const void *src, uint64_t len) {
     return true;
 }
 
+/* ── sys_uname ───────────────────────────────────────────────────────────
+ * The tuple is constant and lives in .rodata, so this is a plain copy with
+ * the usual writable-user-range gate.  A NULL pointer is not "query the
+ * size" — Linux returns EFAULT too.
+ */
+int64_t sys_uname(process_t *p, uint64_t u) {
+    if (!p) return -VE_PERM;
+    if (!user_range_ok(p, u, sizeof(g_utsname), true)) return -VE_FAULT;
+    return copy_to_user(p, u, &g_utsname, sizeof(g_utsname)) ? 0 : -VE_FAULT;
+}
+
 /* ── sys_read ────────────────────────────────────────────────────────────
  * Dispatch on the fd type. FD_TTY (the console) reads staged input from the
  * line discipline — echo/canonical/backspace/EOF handled in tty.c — which
@@ -634,7 +646,13 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
 
     case SYS_void_info:
         /* Pack kernel major/minor in low 32 bits and ABI version high. */
-        frame->rax = ((uint64_t)VOID_ABI_VERSION << 32) | 0x00010000ULL;
+        frame->rax = ((uint64_t)VOID_ABI_VERSION << 32) |
+                     ((uint64_t)VOID_KERNEL_MAJOR << 16) |
+                     (uint64_t)VOID_KERNEL_MINOR;
+        return frame;
+
+    case SYS_uname:
+        frame->rax = (uint64_t)sys_uname(p, frame->rdi);
         return frame;
 
     case SYS_mem_info: {
@@ -946,8 +964,10 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
     }
 
     default:
-        kprintf("[SYSCALL] pid %u: unknown syscall %u\n\r",
-                p ? (uint64_t)p->pid : (uint64_t)-1, nr);
+        kprintf("[SYSCALL] pid %u: unknown syscall %u%s%s\n\r",
+                p ? (uint64_t)p->pid : (uint64_t)-1, nr,
+                syscall_name((uint32_t)nr) ? " " : "",
+                syscall_name((uint32_t)nr) ? syscall_name((uint32_t)nr) : "");
         frame->rax = (uint64_t)(int64_t)(-VE_NOSYS);
         return frame;
     }

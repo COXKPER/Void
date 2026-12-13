@@ -78,6 +78,10 @@ typedef struct process process_t;
 #define SYS_umount              535
 #define SYS_sync                536
 #define SYS_mount_info          537
+/* uname(2).  Linux uses 63 for it (193 is fgetxattr), but 63 is Void's
+ * SYS_ipc_send, so the uname slot is Void-native like the other extensions.
+ * The struct is Linux's `struct utsname` shape; only the number differs. */
+#define SYS_uname               193
 
 /* Plan 9 namespace: bind(2)/unbind(2) into the per-process union table
  * (fs/ns.h).  Void-native numbers, deliberately outside the Linux range. */
@@ -174,6 +178,17 @@ int32_t sys_sr_lookup(const char *name);
  * break.  Returns positive break addresses on success, -errno on
  * failure. */
 int64_t sys_brk(struct process *p, uint64_t addr);
+
+/* uname: copy the identity tuple (void/utsname.h) to userspace.  Returns 0
+ * or -VE_FAULT when `u` is not a writable user buffer. */
+int64_t sys_uname(struct process *p, uint64_t u);
+
+/* ── syscall table (syscall_table.c) ───────────────────────────────────
+ * The single list of what the ABI contains; the dispatcher has the same set
+ * as switch cases.  Adding a syscall: SYS_x in this header, one SY(x) row
+ * there, one case in syscall.c. */
+uint32_t syscall_count(void);
+const char *syscall_name(uint32_t nr);
 
 /* mmap/munmap (Phase 12).  mmap: anonymous private mapping only today —
  * addr==0 picks an address, fd/offset must be -1/0 (rejected otherwise).
