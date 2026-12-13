@@ -376,14 +376,15 @@ static bool uwrite(process_t *p, uint64_t va, const void *src, uint64_t n) {
  * against the new space).  Every element is bounded to ELF_ARGV_STR_MAX so a
  * hostile argv cannot make the kernel hold unbounded state; an over-long
  * element truncates the vector there, exactly like a too-large total. */
-void elf_argv_capture(process_t *from, uint64_t uargv, elf_argv_t *av) {
+static void capture_vector(process_t *from, uint64_t uvec, elf_argv_t *av) {
     av->count = 0;
     av->bytes = 0;
-    if (!from || !uargv) return;
-
+    if (!from || !uvec) return;
+    /* Every element and byte is fetched through copy_from_user, so a hostile
+     * vector can only ever be truncated, never walked off. */
     for (uint32_t i = 0; i < ELF_ARGV_MAX; i++) {
         uint64_t slot;
-        if (!copy_from_user(from, &slot, uargv + i * 8, 8)) return;
+        if (!copy_from_user(from, &slot, uvec + i * 8, 8)) return;
         if (!slot) return;
         uint64_t n = 0;
         for (; n + 1 < ELF_ARGV_STR_MAX; n++) {
@@ -402,8 +403,17 @@ void elf_argv_capture(process_t *from, uint64_t uargv, elf_argv_t *av) {
     }
 }
 
+void elf_argv_capture(process_t *from, uint64_t uargv, elf_argv_t *av) {
+    capture_vector(from, uargv, av);
+}
+
+void elf_envp_capture(process_t *from, uint64_t uenvp, elf_envp_t *ep) {
+    capture_vector(from, uenvp, ep);
+}
+
 static elf_status_t setup_user_stack(process_t *p, const elf_loader_t *ctx,
-                                     const elf_argv_t *av, uint64_t *out_rsp) {
+                                     const elf_argv_t *av, const elf_envp_t *ep,
+                                     uint64_t *out_rsp) {
     uint64_t flags = VMM_WRITE | (nx_ok ? VMM_NX : 0);
 
     for (uint64_t off = 0; off < USER_STACK_SIZE; off += PAGE_SIZE)
@@ -415,7 +425,10 @@ static elf_status_t setup_user_stack(process_t *p, const elf_loader_t *ctx,
     enum { AT_NULL = 0, AT_PHDR = 3, AT_PHENT = 4, AT_PHNUM = 5,
            AT_PAGESZ = 6, AT_BASE = 7, AT_ENTRY = 9 };
 
-    /* ── argv: already captured by the caller, or the single default ──── */
+    /* ── argv/envp: already captured by the caller, or the default ───────
+     * argv gets a single "program" placeholder when the caller passed none;
+     * envp has no placeholder, because "no environment" is a real and
+     * common state (it is what envp == NULL has always meant here). */
     const char *args[ELF_ARGV_MAX];
     uint32_t argc = av ? av->count : 0;
     uint64_t argv_bytes = av ? av->bytes : 0;
@@ -428,15 +441,21 @@ static elf_status_t setup_user_stack(process_t *p, const elf_loader_t *ctx,
         for (uint32_t i = 0; i < argc; i++) args[i] = av->str[i];
     }
 
+    const char *envs[ELF_ENVP_MAX];
+    uint32_t envc = ep ? ep->count : 0;
+    uint64_t envp_bytes = ep ? ep->bytes : 0;
+    for (uint32_t i = 0; i < envc; i++) envs[i] = ep->str[i];
+
     /* ── lay out: strings at the top, the word frame below them ────────
-     * System V puts the argument strings at the *highest* addresses and the
-     * frame (argc, argv[], NULL, envp[], auxv) below them.  Anything placed
+     * System V puts the strings at the *highest* addresses and the frame
+     * (argc, argv[], NULL, envp[], NULL, auxv) below them.  Anything placed
      * below RSP is the growth area for every call the program makes, so a
      * string there is silently overwritten before main() reads it. */
-    uint64_t n_words = 1 + (uint64_t)argc + 1 + 1 + 2 * 7;
-    uint64_t str_base = (USER_STACK_TOP - argv_bytes) & ~0xFULL;
+    uint64_t n_words = 1 + (uint64_t)argc + 1 + (uint64_t)envc + 1 + 2 * 7;
+    uint64_t str_base = (USER_STACK_TOP - (argv_bytes + envp_bytes)) & ~0xFULL;
     uint64_t rsp = (str_base - n_words * 8) & ~0xFULL;
     uint64_t argv_va[ELF_ARGV_MAX];
+    uint64_t envp_va[ELF_ENVP_MAX];
     uint64_t off = str_base;
     for (uint32_t i = 0; i < argc; i++) {
         uint64_t len = (uint64_t)kl(args[i]) + 1;
@@ -444,13 +463,20 @@ static elf_status_t setup_user_stack(process_t *p, const elf_loader_t *ctx,
         argv_va[i] = off;
         off += len;
     }
+    for (uint32_t i = 0; i < envc; i++) {
+        uint64_t len = (uint64_t)kl(envs[i]) + 1;
+        if (!uwrite(p, off, envs[i], len)) return ELF_ERR_NOMEM;
+        envp_va[i] = off;
+        off += len;
+    }
 
-    uint64_t words[1 + ELF_ARGV_MAX + 1 + 1 + 2 * 7];
+    uint64_t words[1 + ELF_ARGV_MAX + 1 + ELF_ENVP_MAX + 1 + 2 * 7];
     uint64_t w = 0;
     words[w++] = argc;
     for (uint32_t i = 0; i < argc; i++) words[w++] = argv_va[i];
     words[w++] = 0;                             /* argv NULL terminator     */
-    words[w++] = 0;                             /* envp[0] = NULL           */
+    for (uint32_t i = 0; i < envc; i++) words[w++] = envp_va[i];
+    words[w++] = 0;                             /* envp NULL terminator     */
     words[w++] = AT_PHDR;   words[w++] = ctx->phdr;
     words[w++] = AT_PHENT;  words[w++] = sizeof(Elf64_Phdr);
     words[w++] = AT_PHNUM;  words[w++] = ctx->ehdr->e_phnum;
@@ -544,14 +570,14 @@ elf_status_t elf_load_interp(const elf_loader_t *ctx, process_t *p,
 
 /* ── elf_load_into_process ───────────────────────────────────────────── */
 elf_status_t elf_load_into_process(const elf_loader_t *ctx, process_t *p,
-                                   const elf_argv_t *argv, uint64_t *out_entry,
-                                   uint64_t *out_rsp) {
+                                   const elf_argv_t *argv, const elf_envp_t *envp,
+                                   uint64_t *out_entry, uint64_t *out_rsp) {
     if (!ctx || !ctx->ehdr || !p || !out_entry || !out_rsp) return ELF_ERR_INVAL;
 
     elf_status_t s = elf_load_segments_only(ctx, p);
     if (s != ELF_OK) return s;
 
-    s = setup_user_stack(p, ctx, argv, out_rsp);
+    s = setup_user_stack(p, ctx, argv, envp, out_rsp);
     if (s != ELF_OK) return s;
 
     /* Entry: ET_DYN is relative, biased by the load base. */

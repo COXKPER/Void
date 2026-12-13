@@ -10,6 +10,7 @@
 #include <dev/console.h>
 #include <void/power.h>
 #include <fs/ns.h>
+#include <void/pseudo_fs.h>
 
 #define O_RDONLY 0
 #define O_WRONLY 1
@@ -197,6 +198,9 @@ void vfs_init_defaults(void) {
     vfs_node_t *root=NULL;if(voidfs_backend_init(&root)||!root){kprintf("[VFS] fatal: voidfs root unavailable\n\r");return;}
     if(vfs_mount("/","voidfs",&voidfs_vfs_ops,NULL,root,VFS_MNT_RO)<0){kprintf("[VFS] fatal: root mount failed\n\r");return;}
     vfs_register_fstype("tmpfs",tmpfs_mount);tmpfs_mount("none","/tmp");tmpfs_mount("none","/var");tmpfs_mount("none","/home");
+    /* /proc is generated: the voidfs /proc nodes are the fallback shape and
+     * this mount shadows them with the live generator tree. */
+    int pe=procfs_mount("/proc");if(pe)kprintf("[VFS] procfs mount failed (%d); using embedded /proc\n\r",(uint64_t)(int64_t)pe);
 }
 
 static vfs_file_t *get_file(process_t *p,int fd){if(!p||fd<0||fd>=MAX_FDS||p->fds[fd].type!=FD_VFS)return NULL;return p->fds[fd].object;}

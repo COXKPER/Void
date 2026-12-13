@@ -501,7 +501,7 @@ pid_t_v process_spawn_elf(const void *image, uint64_t size, pid_t_v parent) {
     /* A freshly forked process inherits the argv its parent exec'd it with,
      * and the kernel spawn path has no user argv at all, so the loader's
      * single-"program" default is exactly right here. */
-    es = elf_load_into_process(&ctx, p, NULL, &entry, &rsp);
+    es = elf_load_into_process(&ctx, p, NULL, NULL, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy(p);
         return (pid_t_v)es;
@@ -712,7 +712,7 @@ isr_frame_t *process_fork_current(isr_frame_t *frame) {
  * Returns the frame.  RAX holds 0 on success, or -errno (the loader's
  * elf_status_t already is -errno shaped). */
 isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
-                                    uint64_t uargv) {
+                                    uint64_t uargv, uint64_t uenvp) {
     process_t *p = process_current();
     if (!p || p->pid == 0) {
         if (frame) frame->rax = (uint64_t)(int64_t)-VE_PERM;
@@ -761,10 +761,12 @@ isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
     /* Read argv out of the *live* space first: the loader below builds the
      * new space's stack, and by then the caller's argv pages are gone. */
     elf_argv_t argv;
+    elf_envp_t envp;
     elf_argv_capture(p, uargv, &argv);
+    elf_envp_capture(p, uenvp, &envp);
 
     uint64_t entry, rsp;
-    es = elf_load_into_process(&ctx, &scratch, &argv, &entry, &rsp);
+    es = elf_load_into_process(&ctx, &scratch, &argv, &envp, &entry, &rsp);
     if (es != ELF_OK) {
         process_destroy_user_space(&scratch);   /* no upper half to preserve */
         if (frame) frame->rax = (uint64_t)(int64_t)es;

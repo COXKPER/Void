@@ -102,12 +102,17 @@ typedef enum {
 #define ELF_ARGV_MAX      32
 #define ELF_ARGV_STR_MAX  128
 #define ELF_ARGV_MAX_LEN  1024     /* total bytes of all strings + NULs */
+#define ELF_ENVP_MAX      ELF_ARGV_MAX     /* same ceiling for envp entries */
 
 typedef struct {
     uint32_t count;                         /* entries in str[]            */
     uint64_t bytes;                         /* total strlen+1             */
     char     str[ELF_ARGV_MAX][ELF_ARGV_STR_MAX];
 } elf_argv_t;
+
+/* envp uses the identical bounded shape: execve's argv and envp are both
+ * "array of char*, NULL-terminated", so one capture routine serves both. */
+typedef elf_argv_t elf_envp_t;
 
 /* Copy the user argv vector `uargv` (an array of char* terminated by NULL,
  * as execve receives it) out of `from`'s address space into `av`.  Every
@@ -116,6 +121,10 @@ typedef struct {
  * rather than an -EFAULT — execve historically tolerates a missing argv. */
 struct process;
 void elf_argv_capture(struct process *from, uint64_t uargv, elf_argv_t *av);
+/* Same for envp (execve's third argument).  An unreadable or empty vector
+ * yields count 0, which the loader turns into an empty environment — the
+ * historical behaviour when a caller passes envp == NULL. */
+void elf_envp_capture(struct process *from, uint64_t uenvp, elf_envp_t *ep);
 
 /* ── loader context ──────────────────────────────────────────────────────
  * Filled in by elf_validate() and consumed by elf_load_into_process().
@@ -168,8 +177,8 @@ elf_status_t elf_validate(const void *image, uint64_t size, elf_loader_t *ctx);
  * execve received (Linux arg order), or 0 for the single-"program" default. */
 struct process;
 elf_status_t elf_load_into_process(const elf_loader_t *ctx, struct process *p,
-                                   const elf_argv_t *argv, uint64_t *out_entry,
-                                   uint64_t *out_rsp);
+                                   const elf_argv_t *argv, const elf_envp_t *envp,
+                                   uint64_t *out_entry, uint64_t *out_rsp);
 
 /* Highest byte offset (vaddr + memsz) over the image's PT_LOAD segments,
  * not page-aligned.  Callers use this to place the initial heap break just

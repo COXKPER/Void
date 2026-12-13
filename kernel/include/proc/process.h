@@ -207,10 +207,11 @@ isr_frame_t *process_fork_current(isr_frame_t *frame);
  * fd table survive.  Returns a frame only to hand back to the trailer; the
  * caller must pass an ELF image reference where resolve 1:1.
  *
- * `uargv` is the user-space argv vector (Linux arg order); it lands on the
- * new image's initial stack.  0 keeps the historical single "program" argv. */
+ * `uargv`/`uenvp` are the user-space argv and envp vectors (Linux arg order);
+ * both land on the new image's initial stack.  0 keeps the historical single
+ * "program" argv, and envp 0 means an empty environment. */
 isr_frame_t *process_execve_current(isr_frame_t *frame, uint64_t upath,
-                                    uint64_t uargv);
+                                    uint64_t uargv, uint64_t uenvp);
 
 /* Terminate the calling process with `status`; never returns to it. */
 isr_frame_t *process_exit_current(isr_frame_t *frame, int32_t status);

@@ -3,9 +3,13 @@
  * A deliberately small shell: it owns no parser library, no job control and
  * no pipes.  It reads cooked lines from fd 0 (the kernel TTY line
  * discipline), handles a handful of builtins in-process, and hands anything
- * else to fork() + execve() where execve resolves names against the kernel's
- * embedded image table (simshell, init, elf_test, ipc_test, fork_test,
- * vfs_test, mm_test, malloc_test, dynamic_test ...).
+ * else to fork() + execve() where execve resolves names against the mounted
+ * filesystem (voidfs / initrd / bef), starting with PATH.
+ *
+ * Word splitting is whitespace-only (no quotes or escapes): the line is cut
+ * in place into argv[], which the child receives through execve.  The
+ * environment we hand a child is the one init gave us, plus our own PATH
+ * entry, so `PATH=/x:y` affects the child's libc getenv as well as our search.
  *
  * Read semantics: fd 0 is NON-BLOCKING (Void has no sleep/wakeup and no
  * user-mode input interrupt), so the line read polls and yields.  When a real
@@ -13,11 +17,23 @@
  */
 #include <void.h>
 
-#define LINE_MAX 128
+#define LINE_MAX 256
 #define PATH_MAX 96
+#define ARG_MAX 16            /* words per command line, argv[0] included */
+#define ENV_MAX 32            /* forwarded environment entries             */
 
 static char line[LINE_MAX];
 static char path_env[PATH_MAX] = "/binary:/system_binary:/boot";
+static char *g_argv[ARG_MAX + 1];   /* the split command line, NULL-ended */
+static int argcount;
+/* The environment init handed us (argv[argc+1] .. NULL) plus our PATH entry.
+ * Built once at startup: ktid_env[] holds the inherited strings verbatim and
+ * child_env[] is what execve receives. */
+static char *ktid_env[ENV_MAX];
+static int ktid_envc;
+static char *child_env[ENV_MAX + 2];
+static int child_envc;
+static char path_entry[PATH_MAX + 8] = "PATH=/binary:/system_binary:/boot";
 
 /* ── tiny output helpers (no libc linked into this image) ──────────────── */
 static unsigned long slen(const char *s) {
@@ -27,6 +43,10 @@ static unsigned long slen(const char *s) {
 }
 
 static void outs(const char *s) { sys_write(1, s, (long)slen(s)); }
+
+static void memcopy(char *d, const char *s, unsigned long n) {
+    for (unsigned long i = 0; i < n; i++) d[i] = s[i];
+}
 
 static void outdec(long v) {
     vline_t l;
@@ -65,10 +85,13 @@ static long read_line(void) {
     }
 }
 
-/* Split the cooked line in place: token 1 is the command, token 2 the first
- * argument.  Returns 0 when the line is blank. */
+/* Split the cooked line in place.  `cmd` is argv[0]; `arg` is the raw
+ * remainder (builtins like cd/cat want one path, echo wants every word).
+ * g_argv/argcount hold the full split for the exec path.  Returns 0 when the
+ * line is blank. */
 static int tokenize(char **cmd, char **arg) {
     char *p = line;
+    argcount = 0;
     while (*p == ' ' || *p == '\t') p++;
     if (*p == '\0' || *p == '\n') return 0;
 
@@ -77,9 +100,22 @@ static int tokenize(char **cmd, char **arg) {
     if (*p) *p++ = '\0';
     while (*p == ' ' || *p == '\t') p++;
 
+    /* Trailing CR/LF belong to the TTY, not to the last word. */
+    char *end = p;
+    while (*end && *end != '\n' && *end != '\r') end++;
+    *end = '\0';
+
     *arg = p;
-    while (*p && *p != '\n' && *p != '\r') p++;
-    *p = '\0';
+    g_argv[argcount++] = *cmd;
+    char *q = p;
+    while (*q) {
+        while (*q == ' ' || *q == '\t') q++;
+        if (!*q) break;
+        if (argcount < ARG_MAX) g_argv[argcount++] = q;
+        while (*q && *q != ' ' && *q != '\t') q++;
+        if (*q) *q++ = '\0';
+    }
+    g_argv[argcount] = 0;
     return 1;
 }
 
@@ -106,6 +142,10 @@ static int set_path(char *arg) {
     unsigned long n = slen(arg + 5);
     if (n >= sizeof(path_env)) { say_err("PATH", "value too long"); return 1; }
     for (unsigned long i = 0; i <= n; i++) path_env[i] = arg[5 + i];
+    /* Keep the child's environment in step: `PATH=...` is a shell variable,
+     * and a child that calls getenv("PATH") must see the new value. */
+    memcopy(path_entry, "PATH=", 5);
+    memcopy(path_entry + 5, path_env, n + 1);
     return 1;
 }
 
@@ -117,8 +157,11 @@ static void builtin_power(char *cmd) {
     if (r < 0) say_err(cmd, "power syscall denied or unavailable");
 }
 
-static void builtin_echo(char *arg) {
-    if (arg) outs(arg);
+static void builtin_echo(void) {
+    for (int i = 1; i < argcount; i++) {
+        if (i > 1) outs(" ");
+        outs(g_argv[i]);
+    }
     outs("\n");
 }
 
@@ -231,7 +274,10 @@ static void run_external(char *cmd) {
     if (pid < 0) { say_err(cmd, "fork failed"); return; }
 
     if (pid == 0) {
-        long e = sys_execve(cmd, 0, 0);
+        /* argv[0] is the path we actually opened, so a child's own error
+         * messages name a real file rather than a bare word. */
+        g_argv[0] = cmd;
+        long e = sys_execve(cmd, (long)g_argv, (long)child_env);
         if (e == -8)        say_err(cmd, "not found");
         else if (e == -14)  say_err(cmd, "bad image pointer");
         else                say_err(cmd, "exec failed");
@@ -296,7 +342,7 @@ static int dispatch(void) {
 
     if (seq(cmd, "exit") || seq(cmd, "quit")) return 0;
     else if (seq(cmd, "help")) builtin_help();
-    else if (seq(cmd, "echo")) builtin_echo(arg);
+    else if (seq(cmd, "echo")) builtin_echo();
     else if (seq(cmd, "pwd"))  builtin_pwd();
     else if (seq(cmd, "cd"))   builtin_cd(arg);
     else if (seq(cmd, "ls"))   builtin_ls(arg);
@@ -312,7 +358,17 @@ static int dispatch(void) {
     return 1;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    /* Inherited environment lives directly above argv: [argc][argv..][NULL]
+     * [envp..][NULL].  Copy the entries so our own line buffer edits cannot
+     * corrupt them, then append the PATH entry we manage. */
+    char **envp = argv + argc + 1;
+    for (; ktid_envc < ENV_MAX && envp[ktid_envc]; ktid_envc++)
+        ktid_env[ktid_envc] = envp[ktid_envc];
+    for (int i = 0; i < ktid_envc; i++) child_env[child_envc++] = ktid_env[i];
+    child_env[child_envc++] = path_entry;
+    child_env[child_envc] = 0;
+
     outs("\n[simshell] VoidOS simple shell. 'help' for commands.\n");
     for (;;) {
         prompt();

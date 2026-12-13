@@ -334,7 +334,7 @@ void voidfs_init(void) {
     /* sysrq_crash is deliberately NOT in this manifest: it panics the kernel on
      * purpose, so a manifest that ran it could never reach the shell (and would
      * hide every suite queued behind it).  tools/test_sysrq.py launches it. */
-    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\noneshot /boot/unix_dna_test.elf\noneshot /boot/uname_test.elf\nrespawn /boot/simshell.elf\n";
+    static const char testconf[]="service /boot/calc.elf\nservice /boot/rhgdrv.dv\noneshot /boot/ipc_test.elf\noneshot /boot/forkexec_test.elf\noneshot /boot/srv_test.elf\noneshot /boot/lifecycle_test.elf\noneshot /boot/vfs_test.elf\noneshot /boot/fs_test.elf\noneshot /boot/mm_test.elf\noneshot /boot/malloc_test.elf\noneshot /boot/tty_test.elf\noneshot /boot/dynamic_test.elf\noneshot /boot/cpurend_test.elf\noneshot /boot/sig_test.elf\noneshot /boot/wq_test.elf\noneshot /boot/cow_test.elf\noneshot /boot/mmap_test.elf\noneshot /boot/smp_test.elf\noneshot /boot/sysrq_test.elf\noneshot /boot/multidso_test.elf\noneshot /boot/ns_test.elf\noneshot /boot/unix_dna_test.elf\noneshot /boot/argv_test.elf\noneshot /boot/uname_test.elf\nrespawn /boot/simshell.elf\n";
     NODE(etc,VFS_KIND_REG,"test.conf",testconf,sizeof(testconf)-1);
     /* The intentional-panic oneshot lives in its own manifest so the boot
      * suite can reach the shell and tools/test_sysrq.py can request it. */
@@ -350,9 +350,45 @@ static bool cpio_hex8(const uint8_t *p, uint32_t *out) {
         if(c>='0'&&c<='9')d=c-'0'; else if(c>='a'&&c<='f')d=c-'a'+10; else if(c>='A'&&c<='F')d=c-'A'+10; else return false; v=(v<<4)|d; }
     *out=v; return true;
 }
+/* Resolve one archive path ("lib`, `boot/simshell.elf`) inside the voidfs root,
+ * creating intermediate directories as needed.  Returns NULL on any malformed
+ * component or allocation failure. */
+static voidfs_node_t *initrd_path(voidfs_node_t *root, const char *path,
+                                  bool want_dir) {
+    voidfs_node_t *cur = root;
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *s = p;
+        while (*p && *p != '/') p++;
+        uint64_t len = (uint64_t)(p - s);
+        if (!len || len == 1) { if (len == 1 && s[0] == '.') continue; return NULL; }
+        if (len >= VFS_NAME_MAX) return NULL;
+        char name[VFS_NAME_MAX];
+        for (uint64_t i = 0; i < len; i++) name[i] = s[i];
+        name[len] = 0;
+        bool last = (*p == 0);
+        voidfs_node_t *c = tree_find(cur, name);
+        if (!last || want_dir) {
+            if (!c) {
+                c = new_node(VFS_KIND_DIR, name, NULL, 0);
+                if (!c || tree_add(cur, c)) return NULL;
+            }
+            if (c->vfs.kind != VFS_KIND_DIR) return NULL;
+            if (last) return c;
+            cur = c;
+        } else {
+            if (c) return NULL;          /* duplicate entry */
+            return cur;                  /* caller creates the leaf here */
+        }
+    }
+    return cur;
+}
+
 bool voidfs_mount_initrd(const void *archive, uint64_t size) {
     if (!archive || !g_root || g_initrd_mounted) return false;
-    const uint8_t *bytes=archive; uint64_t off=0; voidfs_node_t *boot=new_node(VFS_KIND_DIR,"boot",NULL,0); if(!boot)return false;
+    const uint8_t *bytes=archive; uint64_t off=0;
     bool trailer=false;
     while(off<size) {
         if(size-off<110 || bytes[off]!='0'||bytes[off+1]!='7'||bytes[off+2]!='0'||bytes[off+3]!='7'||bytes[off+4]!='0'||bytes[off+5]!='1')return false;
@@ -364,17 +400,34 @@ bool voidfs_mount_initrd(const void *archive, uint64_t size) {
         off=(off+110+nsz+3)&~3ULL; if(off>size||fsz>size-off)return false; const uint8_t *data=bytes+off; off=(off+fsz+3)&~3ULL; if(off>size)return false;
         if(kstreq(name,"TRAILER!!!")){trailer=!fsz&&off==size;break;}
         if(vfs_strlen(name)!=nsz-1)return false;
+        /* Leading "./" is the archive root, not a path component. */
+        while(name[0]=='.'&&name[1]=='/')name+=2;
+        if(kstreq(name,".")||!*name)continue;
+        if((mode&0170000)==0040000){
+            /* Directory record: create the chain down to it.  The tree it
+             * builds is what keeps `ls /lib` from showing /boot's contents. */
+            if(!initrd_path(g_root,name,true))return false;
+            continue;
+        }
         if((mode&0170000)!=0100000)continue;
         const char *base=name; for(const char *c=name;*c;c++)if(*c=='/')base=c+1;
-        if(!*base||*base=='.'||vfs_strlen(base)>=VFS_NAME_MAX||tree_find(boot,base))return false;
-        voidfs_node_t *n=new_node(VFS_KIND_REG,base,(const char *)data,fsz); if(!n||tree_add(boot,n))return false;
+        if(!*base||*base=='.'||vfs_strlen(base)>=VFS_NAME_MAX)return false;
+        voidfs_node_t *dir=initrd_path(g_root,name,false);
+        if(!dir)return false;
+        voidfs_node_t *n=new_node(VFS_KIND_REG,base,(const char *)data,fsz); if(!n||tree_add(dir,n))return false;
     }
-    if(!trailer||tree_add(g_root,boot))return false;
-    voidfs_node_t *binary=new_node(VFS_KIND_DIR,"binary",NULL,0),*sbin=new_node(VFS_KIND_DIR,"system_binary",NULL,0),*lib=new_node(VFS_KIND_DIR,"lib",NULL,0);
-    if(!binary||!sbin||!lib||tree_add(g_root,binary)||tree_add(g_root,sbin)||tree_add(g_root,lib))return false;
+    if(!trailer)return false;
+    /* Compatibility aliases: the shell's PATH and the exec fallback still look
+     * for programs under /binary and /system_binary, so every /boot image is
+     * reachable there too.  /lib is real (the archive wrote it). */
+    voidfs_node_t *boot=tree_find(g_root,"boot");
+    if(!boot)return false;
+    voidfs_node_t *binary=new_node(VFS_KIND_DIR,"binary",NULL,0),*sbin=new_node(VFS_KIND_DIR,"system_binary",NULL,0);
+    if(!binary||!sbin||tree_add(g_root,binary)||tree_add(g_root,sbin))return false;
     for(voidfs_node_t *src=boot->child;src;src=src->sibling) {
-        voidfs_node_t *a=new_node(VFS_KIND_REG,src->name,src->data,src->vfs.size),*b=new_node(VFS_KIND_REG,src->name,src->data,src->vfs.size),*c=new_node(VFS_KIND_REG,src->name,src->data,src->vfs.size);
-        if(!a||!b||!c||tree_add(binary,a)||tree_add(sbin,b)||tree_add(lib,c))return false;
+        if(src->vfs.kind!=VFS_KIND_REG)continue;
+        voidfs_node_t *a=new_node(VFS_KIND_REG,src->name,src->data,src->vfs.size),*b=new_node(VFS_KIND_REG,src->name,src->data,src->vfs.size);
+        if(!a||!b||tree_add(binary,a)||tree_add(sbin,b))return false;
     }
     g_initrd_mounted=true; g_initrd_bytes=size; kprintf("[VFS] mounted newc initrd at /boot\n\r"); return true;
 }
