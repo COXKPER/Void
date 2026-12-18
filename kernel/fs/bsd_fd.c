@@ -14,6 +14,7 @@
 #include <fs/bsd_fd.h>
 #include <syscall/syscall.h>
 #include <void/voidfs.h>
+#include <mm/kheap.h>
 
 /* ── descriptor validation ─────────────────────────────────────────────── */
 
@@ -30,7 +31,8 @@ static bool slot_live(process_t *p, int fd) {
 static void slot_close(process_t *p, int fd) {
     if (p->fds[fd].type == FD_VFS)
         (void)sys_vfs_close(p, fd);
-    else {
+    else if (p->fds[fd].type == FD_PIPE)
+        pipe_fd_release(&p->fds[fd]); else {
         p->fds[fd].type   = FD_NONE;
         p->fds[fd].object = NULL;
         p->fds[fd].offset = 0;
@@ -67,6 +69,8 @@ static int bsd_finishdup(process_t *p, int old, int new) {
 
     if (dst->type == FD_VFS && dst->object)
         vfs_file_ref_inc(dst->object);
+    else if (dst->type == FD_PIPE && dst->object)
+        pipe_fd_ref(dst);
     return new;
 }
 

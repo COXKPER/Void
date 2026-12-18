@@ -87,6 +87,7 @@ typedef struct process process_t;
  * (fs/ns.h).  Void-native numbers, deliberately outside the Linux range. */
 #define SYS_ns_bind              90   /* bind(new, old, flags)           */
 #define SYS_ns_unbind            91   /* unbind(old)                     */
+#define SYS_pipe                541   /* Void-native pipe(out, flags)    */
 
 #define VOID_ABI_VERSION        1
 

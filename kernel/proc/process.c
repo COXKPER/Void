@@ -247,6 +247,10 @@ void process_destroy(process_t *p) {
     ns_destroy(p->ns);
     p->ns = NULL;
 
+    if (p->thread) {
+        p->thread->proc = NULL;
+        p->thread = NULL;
+    }
     p->state = PROC_UNUSED;
     p->pid   = -1;
 }
@@ -668,6 +672,8 @@ isr_frame_t *process_fork_current(isr_frame_t *frame) {
         c->fds[f] = p->fds[f];
         if (c->fds[f].type == FD_VFS && c->fds[f].object)
             vfs_file_ref_inc(c->fds[f].object);
+        else if (c->fds[f].type == FD_PIPE && c->fds[f].object)
+            pipe_fd_ref(&c->fds[f]);
     }
 
     /* ── thread: fresh kernel stack + copy of the frame ──────────────── */

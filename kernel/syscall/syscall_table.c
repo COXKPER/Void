@@ -40,6 +40,7 @@ static const syscall_name_t g_syscall_names[] = {
     SY(void_info), SY(fb_info), SY(fb_fill), SY(mem_info), SY(fs_info),
     SY(mkdir), SY(unlink), SY(rmdir), SY(rename), SY(mount), SY(umount),
     SY(sync), SY(mount_info),
+    SY(pipe),
     SY(reboot), SY(poweroff), SY(shutdown),
     SY(kill), SY(sigaction), SY(sigprocmask), SY(sigreturn),
 };

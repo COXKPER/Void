@@ -56,6 +56,11 @@ long strtol(const char *s, char **end, int base) {
     return neg ? -v : v;
 }
 
+static void (*exit_handlers[32])(void);
+static unsigned exit_count;
+int atexit(void (*fn)(void)) { if (!fn || exit_count == 32) return -1; exit_handlers[exit_count++] = fn; return 0; }
+
 void exit(int status) {
+    while (exit_count) exit_handlers[--exit_count]();
     sys_exit(status);
 }

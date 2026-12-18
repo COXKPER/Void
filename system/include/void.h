@@ -64,6 +64,7 @@
  * (kernel fs/ns.h).  Void-native numbers. */
 #define SYS_ns_bind     90
 #define SYS_ns_unbind   91
+#define SYS_pipe       541 /* Void pipe(out, flags) syscall */
 
 #define VOID_ABI_VERSION 1
 
@@ -279,6 +280,7 @@ static inline long sys_fcntl(int fd, int cmd, long arg) {
 
 static inline long sys_dup(int fd) { return syscall1(SYS_dup, fd); }
 static inline long sys_dup2(int from, int to) { return syscall2(SYS_dup2, from, to); }
+static inline long sys_pipe(int fds[2], int flags) { return syscall2(SYS_pipe, (long)fds, flags); }
 
 static inline long sys_getuid(void)  { return syscall0(SYS_getuid); }
 static inline long sys_geteuid(void) { return syscall0(SYS_geteuid); }

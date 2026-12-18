@@ -272,4 +272,4 @@ int64_t sys_vfs_mount(process_t *p,uint64_t us,uint64_t ut,uint64_t uf,uint64_t 
     return fn?fn(src,abs):-VE_NOSYS;
 }
 int64_t sys_vfs_umount(process_t *p,uint64_t ut){if(!p||p->pid!=1)return -VE_PERM;char path[VFS_PATH_MAX],abs[VFS_PATH_MAX];int64_t e=copy_user_string(p,ut,path,sizeof(path));if(e<0)return e;if(!vfs_absolutize(p,path,abs,sizeof(abs)))return -VE_NAMETOOLONG;return vfs_umount(abs);}
-void vfs_close_process_fds(process_t *p){if(!p)return;for(int fd=0;fd<MAX_FDS;fd++)if(p->fds[fd].type==FD_VFS){release_file((vfs_file_t *)p->fds[fd].object);p->fds[fd].type=FD_NONE;p->fds[fd].object=NULL;p->fds[fd].offset=0;}}
+void vfs_close_process_fds(process_t *p){if(!p)return;for(int fd=0;fd<MAX_FDS;fd++){if(p->fds[fd].type==FD_VFS){release_file((vfs_file_t *)p->fds[fd].object);p->fds[fd]=(fd_entry_t){0};}else if(p->fds[fd].type==FD_PIPE)pipe_fd_release(&p->fds[fd]);}}

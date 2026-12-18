@@ -36,6 +36,13 @@ FILE *fopen(const char *path, const char *mode);
 int   fclose(FILE *f);
 int   fileno(FILE *f);
 int   fflush(FILE *f);
+FILE *fdopen(int fd, const char *mode);
+FILE *tmpfile(void);
+size_t fread(void *ptr, size_t size, size_t nmemb, FILE *f);
+size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *f);
+void rewind(FILE *f);
+int sscanf(const char *s, const char *fmt, ...);
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
 
 /* ── character input ─────────────────────────────────────────────────── */
 int getc(FILE *f);
@@ -55,5 +62,8 @@ char *fgets(char *buf, int n, FILE *f);
 int printf(const char *fmt, ...);
 int fprintf(FILE *f, const char *fmt, ...);
 int vfprintf(FILE *f, const char *fmt, va_list ap);
+int snprintf(char *buf, size_t size, const char *fmt, ...);
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
+int sscanf(const char *s, const char *fmt, ...);
 
 #endif /* VOID_USERLAND_STDIO_H */

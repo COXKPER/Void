@@ -309,6 +309,13 @@ void *malloc(size_t size) {
 void free(void *ptr) {
     if (!ptr) return;
     char *v = (char *)ptr;
+    /* Validate user pointer before reading its in-band header.  The allocator
+     * owns only brk arena payloads and its mmap blocks; reject foreign/corrupt
+     * pointers deterministically instead of faulting on an address like 0x50. */
+    if ((uintptr_t)v < HEADER_SZ) {
+        memerr("malloc: invalid free pointer\n");
+        return;
+    }
     if (H(v - (ptrdiff_t)HEADER_SZ)->flags & B_MMAP) {
         /* release the whole mapping — the block is exactly one mmap */
         char *blk = v - (ptrdiff_t)HEADER_SZ;

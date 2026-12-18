@@ -12,6 +12,8 @@
 #include <proc/process.h>
 #include <sched/sched.h>
 #include <mm/vmm.h>
+#include <mm/kheap.h>
+#include <arch/x86_64/cpu.h>
 #include <mm/pmm.h>
 #include <dev/serial.h>
 #include <dev/serial_drv.h>
@@ -34,7 +36,34 @@
 #include <proc/cred.h>       /* uid/gid/umask                            */
 #include <void/utsname.h>    /* g_utsname: the one identity tuple        */
 
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0x800
+#endif
+
 void power_request_init(uint32_t kind);
+
+void pipe_fd_ref(fd_entry_t *fd) {
+    if (!fd || fd->type != FD_PIPE || !fd->object) return;
+    pipe_object_t *q = fd->object;
+    bool irq_was_on = interrupts_enabled(); interrupts_disable();
+    while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
+    q->refs++;
+    if ((fd->flags & 3) == 0) q->readers++; else q->writers++;
+    __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+    if (irq_was_on) interrupts_enable();
+}
+void pipe_fd_release(fd_entry_t *fd) {
+    if (!fd || fd->type != FD_PIPE || !fd->object) return;
+    pipe_object_t *q = fd->object;
+    bool irq_was_on = interrupts_enabled(); interrupts_disable();
+    while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
+    if ((fd->flags & 3) == 0) q->readers--; else q->writers--;
+    int free_it = --q->refs == 0;
+    __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+    if (irq_was_on) interrupts_enable();
+    if (free_it) kfree(q);
+    fd->type = FD_NONE; fd->object = NULL; fd->offset = 0; fd->flags = 0;
+}
 
 #define PAGE_MASK  (~(PAGE_SIZE - 1))
 
@@ -385,11 +414,49 @@ int64_t sys_uname(process_t *p, uint64_t u) {
  * exactly as the old FD_SERIAL read behaved. FD_VFS serves from the embedded
  * tree via the VFS layer. Returns byte count, 0 (no data / EOF), or -error. */
 static int64_t sys_read(process_t *p, int32_t fd, uint64_t ubuf, uint64_t count) {
+    if (!p) return -VE_PERM;
     if (fd < 0 || fd >= MAX_FDS)        return -VE_BADF;
     if (count == 0)                     return 0;
 
     if (p->fds[fd].type == FD_VFS)
         return sys_vfs_read(p, fd, ubuf, count);
+
+    if (p->fds[fd].type == FD_PIPE) {
+        for (;;) {
+            if (p->fds[fd].type != FD_PIPE) return -VE_BADF;
+            pipe_object_t *q = p->fds[fd].object;
+            if (!q || (p->fds[fd].flags & 3) != 0) return -VE_BADF;
+            uint64_t probe = count > sizeof(q->data) ? sizeof(q->data) : count;
+            if (!user_range_ok(p, ubuf, probe, true)) return -VE_FAULT;
+            bool irq_was_on = interrupts_enabled();
+            interrupts_disable();
+            while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
+            uint64_t n = count < q->used ? count : q->used;
+            if (!n) {
+                int eof = q->writers == 0;
+                uint32_t nb = p->fds[fd].flags & O_NONBLOCK;
+                __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+                if (irq_was_on) interrupts_enable();
+                if (eof) return 0;
+                if (nb) return -VE_AGAIN;
+                if (wq_sleep_timeout(NULL, 1) == -VE_INTR) return -VE_INTR;
+                continue;
+            }
+            uint32_t pos = q->head % sizeof(q->data);
+            uint64_t first = n < sizeof(q->data) - pos ? n : sizeof(q->data) - pos;
+            if (!copy_to_user(p, ubuf, q->data + pos, first) ||
+                (first < n && !copy_to_user(p, ubuf + first, q->data, n - first))) {
+                __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+                if (irq_was_on) interrupts_enable();
+                return -VE_FAULT;
+            }
+            q->head = (q->head + (uint32_t)n) % sizeof(q->data);
+            q->used -= (uint32_t)n;
+            __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+            if (irq_was_on) interrupts_enable();
+            return (int64_t)n;
+        }
+    }
 
     if (p->fds[fd].type != FD_TTY && p->fds[fd].type != FD_SERIAL)
         return -VE_BADF;
@@ -458,11 +525,48 @@ int64_t sys_nanosleep(process_t *p, const struct timespec *req, struct timespec 
  * goes to the VFS layer (which currently rejects writes — the tree is
  * readonly). Returns byte count, or -error. */
 static int64_t sys_write(process_t *p, int32_t fd, uint64_t ubuf, uint64_t count) {
+    if (!p) return -VE_PERM;
     if (fd < 0 || fd >= MAX_FDS)        return -VE_BADF;
     if (count == 0)                     return 0;
 
     if (p->fds[fd].type == FD_VFS)
         return sys_vfs_write(p, fd, ubuf, count);
+
+    if (p->fds[fd].type == FD_PIPE) {
+        for (;;) {
+            if (p->fds[fd].type != FD_PIPE) return -VE_BADF;
+            pipe_object_t *q = p->fds[fd].object;
+            if (!q || (p->fds[fd].flags & 3) != 1) return -VE_BADF;
+            uint64_t probe = count > sizeof(q->data) ? sizeof(q->data) : count;
+            if (!user_range_ok(p, ubuf, probe, false)) return -VE_FAULT;
+            bool irq_was_on = interrupts_enabled();
+            interrupts_disable();
+            while (__atomic_exchange_n(&q->lock, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
+            if (!q->readers) { __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE); if (irq_was_on) interrupts_enable(); return -VE_IO; }
+            uint64_t room = sizeof(q->data) - q->used;
+            uint64_t n = count < room ? count : room;
+            if (!n) {
+                uint32_t nb = p->fds[fd].flags & O_NONBLOCK;
+                __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+                if (irq_was_on) interrupts_enable();
+                if (nb) return -VE_AGAIN;
+                if (wq_sleep_timeout(NULL, 1) == -VE_INTR) return -VE_INTR;
+                continue;
+            }
+            uint32_t pos = (q->head + q->used) % sizeof(q->data);
+            uint64_t first = n < sizeof(q->data) - pos ? n : sizeof(q->data) - pos;
+            if (!copy_from_user(p, q->data + pos, ubuf, first) ||
+                (first < n && !copy_from_user(p, q->data, ubuf + first, n - first))) {
+                __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+                if (irq_was_on) interrupts_enable();
+                return -VE_FAULT;
+            }
+            q->used += (uint32_t)n;
+            __atomic_store_n(&q->lock, 0, __ATOMIC_RELEASE);
+            if (irq_was_on) interrupts_enable();
+            return (int64_t)n;
+        }
+    }
 
     if (p->fds[fd].type != FD_TTY && p->fds[fd].type != FD_SERIAL)
         return -VE_BADF;
@@ -812,9 +916,47 @@ static isr_frame_t *syscall_dispatch_impl(isr_frame_t *frame) {
         frame->rax = (uint64_t)sys_vfs_open(p, frame->rdi, (int)frame->rsi);
         return frame;
 
-    case SYS_close:
-        frame->rax = (uint64_t)sys_vfs_close(p, (int32_t)frame->rdi);
+    case SYS_pipe: {
+        if (!p) { frame->rax = (uint64_t)(int64_t)-VE_PERM; return frame; }
+        if (frame->rsi & ~(uint64_t)0x800) { frame->rax = (uint64_t)(int64_t)-VE_INVAL; return frame; }
+        int user_fds[2];
+        if (!user_range_ok(p, frame->rdi, sizeof(user_fds), true)) { frame->rax = (uint64_t)(int64_t)-VE_FAULT; return frame; }
+        int a = -1, b = -1;
+        for (int i = 3; i < MAX_FDS; i++) if (p->fds[i].type == FD_NONE) { if (a < 0) a = i; else { b = i; break; } }
+        if (b < 0) { frame->rax = (uint64_t)(int64_t)-VE_NOMEM; return frame; }
+        pipe_object_t *q = kmalloc(sizeof(*q));
+        if (!q) { frame->rax = (uint64_t)(int64_t)-VE_NOMEM; return frame; }
+        *q = (pipe_object_t){.refs=2,.readers=1,.writers=1,.lock=0,.head=0,.used=0};
+        p->fds[a] = (fd_entry_t){.type=FD_PIPE,.object=q,.flags=(uint32_t)frame->rsi};
+        p->fds[b] = (fd_entry_t){.type=FD_PIPE,.object=q,.flags=1|(uint32_t)frame->rsi};
+        user_fds[0] = a; user_fds[1] = b;
+        if (!copy_to_user(p, frame->rdi, user_fds, sizeof(user_fds))) {
+            pipe_fd_release(&p->fds[a]);
+            pipe_fd_release(&p->fds[b]);
+            frame->rax = (uint64_t)(int64_t)-VE_FAULT;
+        } else frame->rax = 0;
         return frame;
+    }
+
+    case SYS_close: {
+        int fd = (int32_t)frame->rdi;
+        if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE) {
+            frame->rax = (uint64_t)(int64_t)-VE_BADF;
+        } else if (p->fds[fd].type == FD_PIPE) {
+            pipe_fd_release(&p->fds[fd]);
+            frame->rax = 0;
+        } else if (p->fds[fd].type == FD_VFS) {
+            frame->rax = (uint64_t)sys_vfs_close(p, fd);
+            if ((int64_t)frame->rax == 0) {
+                p->fds[fd].flags = 0;
+                p->fds[fd].fdflags = 0;
+            }
+        } else {
+            p->fds[fd] = (fd_entry_t){0};
+            frame->rax = 0;
+        }
+        return frame;
+    }
 
     case SYS_fcntl: {
         int32_t fd = (int32_t)frame->rdi;

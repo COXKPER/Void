@@ -5,7 +5,7 @@
 
 override KERNEL   := build/voidos.elf
 override ISO      := build/voidos.iso
-override CC       := gcc
+override CC       := cc
 override LD       := ld
 override ASM      := nasm
 
@@ -36,15 +36,27 @@ override ULDFLAGS := -nostdlib -static -z max-page-size=0x1000 -z noexecstack
 # UCFLAGS with userland/include first, so <stdio.h>/<stdlib.h>/<string.h>
 # resolve to the vintage-shaped shims instead of the host's headers.
 override UUFLAGS := $(UCFLAGS) -Iuserland/include -Iuserland
-UU_LIBC = build/userland/libc/stdio.o build/userland/libc/stdlib.o $(LIBC_OBJ)
+UU_LIBC = build/userland/libc/stdio.o build/userland/libc/stdlib.o \
+	build/userland/libc/posix.o build/userland/libc/extra.o \
+	build/userland/libc/ctype.o $(LIBC_OBJ)
 UU_PROGS := build/system/cat.elf build/system/wc.elf build/system/echo.elf \
 	build/system/basename.elf build/system/head.elf
 
 # ── userland ELF images ─────────────────────────────────────────────────
-UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/uname_test.elf build/system/argv_test.elf build/system/devfs_test.elf $(UU_PROGS)
+# osh source list intentionally excludes session.c, whose UNIX-socket
+# functionality is outside the current syscall/VFS ABI.
+OSH_SRC := $(filter-out system/osh/src/core/session.c,$(shell find system/osh/src -name '*.c'))
+OSH_OBJ := $(OSH_SRC:system/osh/src/%.c=build/system/osh/%.o)
+OSH_LIBC := build/userland/libc/stdio.o build/userland/libc/stdlib.o \
+	build/userland/libc/posix.o build/userland/libc/extra.o \
+	build/userland/libc/ctype.o build/system/libc/mem.o \
+	build/system/libc/malloc.o build/system/libc/utf.o \
+	build/system/libc/fmt.o build/system/libc/fmtio.o
+
+UELF := build/system/elf_test.elf build/system/elf_packed.elf build/system/init.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/calc.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/ld_so.elf build/system/libc.so build/system/dynamic_test.elf build/system/multidso_test.elf build/system/simshell.elf build/system/cpurend.elf build/system/rhgdrv.dv build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/uname_test.elf build/system/argv_test.elf build/system/devfs_test.elf build/system/osh_test.elf build/system/osh.elf $(UU_PROGS)
 
 PRODUCTION_ELFS := build/system/init.elf build/system/simshell.elf build/system/calc.elf build/system/ld_so.elf build/system/libc.so build/system/cpurend.elf build/system/rhgdrv.dv
-TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/unix_dna_test.elf build/system/uname_test.elf build/system/argv_test.elf build/system/devfs_test.elf $(UU_PROGS)
+TEST_ELFS := build/system/elf_test.elf build/system/ipc_test.elf build/system/forkexec_test.elf build/system/srv_test.elf build/system/lifecycle_test.elf build/system/vfs_test.elf build/system/fs_test.elf build/system/mm_test.elf build/system/malloc_test.elf build/system/tty_test.elf build/system/dynamic_test.elf build/system/multidso_test.elf build/system/cpurend_test.elf build/system/sig_test.elf build/system/wq_test.elf build/system/cow_test.elf build/system/mmap_test.elf build/system/smp_test.elf build/system/sysrq_test.elf build/system/sysrq_crash.elf build/system/ns_test.elf build/system/unix_dna_test.elf build/system/uname_test.elf build/system/argv_test.elf build/system/devfs_test.elf build/system/osh_test.elf build/system/osh.elf $(UU_PROGS)
 
 # libc runtime objects (freestanding userland helpers); linked into the
 # tests that need them.  Compiled with the same UCFLAGS as the tests.
@@ -331,10 +343,25 @@ build/system/unix_dna_test.c.o: system/unix_dna_test.c
 build/system/uname_test.elf: build/system/uname_test.c.o $(LIBC_OBJ) build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $(LIBC_OBJ) $< -o $@
 
-build/system/devfs_test.c.o: system/devfs_test.c
+build/system/osh/%.o: system/osh/src/%.c system/osh/include/osh.h
+	@mkdir -p $(dir $@)
+	$(CC) $(UUFLAGS) -D_FORTIFY_SOURCE=0 -fno-builtin -Isystem/osh/include -c $< -o $@
+
+build/system/osh_crt0.asm.o: system/osh_crt0.S
 	@mkdir -p $(dir $@)
 	$(CC) $(UCFLAGS) -c $< -o $@
 
+build/system/osh.elf: $(OSH_OBJ) $(OSH_LIBC) build/system/osh_crt0.asm.o system/user.ld
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/osh_crt0.asm.o $(OSH_OBJ) $(OSH_LIBC) -o $@
+
+build/system/osh_test.elf: system/osh_test.c $(OSH_LIBC) build/system/crt0.asm.o system/user.ld
+	@mkdir -p $(dir $@)
+	$(CC) $(UUFLAGS) -c $< -o build/system/osh_test.c.o
+	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o build/system/osh_test.c.o $(OSH_LIBC) -o $@
+
+build/system/devfs_test.c.o: system/devfs_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -c $< -o $@
 build/system/devfs_test.elf: build/system/devfs_test.c.o build/system/crt0.asm.o system/user.ld
 	$(LD) $(ULDFLAGS) -T system/user.ld build/system/crt0.asm.o $< -o $@
 

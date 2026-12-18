@@ -39,6 +39,7 @@ typedef enum {
     FD_SERIAL,        /* raw console on COM1 — no line discipline       */
     FD_TTY,           /* cooked console — fd 0/1/2 terminal (Phase 14)  */
     FD_VFS,           /* kernel VFS file/dir (object = vfs_file_t)      */
+    FD_PIPE,
 } fd_type_t;
 
 typedef struct {
@@ -50,6 +51,16 @@ typedef struct {
     uint32_t    fdflags; /* per-descriptor bits: FD_CLOEXEC (BSD UF_EXCLOSE).
                           * Never shared across a dup. */
 } fd_entry_t;
+
+typedef struct {
+    volatile uint32_t lock;
+    uint32_t refs;
+    uint32_t readers, writers;
+    uint32_t head, used;
+    uint8_t data[4096];
+} pipe_object_t;
+void pipe_fd_release(fd_entry_t *fd);
+void pipe_fd_ref(fd_entry_t *fd);
 
 /* ── credentials (4.4BSD kern_prot.c / filedesc.h) ──────────────────────
  * VoidOS is single-user today, so every process starts as root (uid/gid 0)

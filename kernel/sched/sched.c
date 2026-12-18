@@ -116,12 +116,47 @@ void sched_init(void) {
             (uint64_t)idle_tid);
 }
 
+static void free_kstack(uint64_t *stack_base, uint64_t stack_size) {
+    if (!stack_base || !stack_size) return;
+    uint64_t cr3 = vmm_kernel_pml4();
+    uint64_t base = (uint64_t)stack_base;
+    for (uint64_t off = 0; off < stack_size; off += PAGE_SIZE) {
+        uint64_t phys = vmm_virt_to_phys((uint64_t *)cr3, base + off);
+        vmm_unmap_page((uint64_t *)cr3, base + off);
+        if (phys) pmm_free_frame(phys);
+    }
+}
+
+static thread_t *alloc_thread_slot(void) {
+    if (next_tid < MAX_THREADS) {
+        thread_t *t = &threads[next_tid];
+        t->tid = next_tid++;
+        return t;
+    }
+    for (int i = 1; i < MAX_THREADS; i++) {
+        thread_t *t = &threads[i];
+        if (t == current || t == idle_thread) continue;
+        if (t->state == THREAD_EXITED && !t->proc) {
+            /* Unlink from circular run queue before reusing the slot. */
+            thread_t *prev = current;
+            while (prev && prev->next != t && prev->next != current)
+                prev = prev->next;
+            if (prev && prev->next == t)
+                prev->next = t->next;
+            free_kstack(t->stack_base, t->stack_size);
+            t->stack_base = NULL;
+            t->stack_size = 0;
+            t->tid = next_tid++;
+            return t;
+        }
+    }
+    return NULL;
+}
+
 /* ── sched_create_kthread ────────────────────────────────────────────── */
 uint32_t sched_create_kthread(thread_func_t func, void *arg) {
-    if (next_tid >= MAX_THREADS) return 0;
-
-    thread_t *t = &threads[next_tid];
-    t->tid   = next_tid++;
+    thread_t *t = alloc_thread_slot();
+    if (!t) return 0;
     t->cr3   = vmm_kernel_pml4();
     t->state = THREAD_READY;
 
@@ -296,10 +331,8 @@ uint64_t sched_alloc_kstack(uint64_t *out_base) {
 /* ── sched_adopt_thread — enqueue a caller-built thread ──────────────── */
 thread_t *sched_adopt_thread(uint64_t rsp, uint64_t cr3, void *proc,
                              uint64_t *kstack_base, uint64_t kstack_size) {
-    if (next_tid >= MAX_THREADS) return NULL;
-
-    thread_t *t = &threads[next_tid];
-    t->tid        = next_tid++;
+    thread_t *t = alloc_thread_slot();
+    if (!t) return NULL;
     t->rsp        = rsp;
     t->cr3        = cr3;
     t->proc       = proc;

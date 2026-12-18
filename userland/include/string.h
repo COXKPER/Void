@@ -11,5 +11,11 @@
 #define VOID_USERLAND_STRING_H 1
 
 #include <libc/string.h>
+int strcasecmp(const char *a, const char *b);
+char *strchr(const char *s, int c);
+char *strrchr(const char *s, int c);
+char *strstr(const char *haystack, const char *needle);
+void *memchr(const void *s, int c, size_t n);
+char *strerror(int errnum);
 
 #endif /* VOID_USERLAND_STRING_H */

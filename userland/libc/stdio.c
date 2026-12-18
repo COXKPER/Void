@@ -11,6 +11,9 @@
  * matters more than speed at this scale.
  */
 #include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 #include <string.h>
 #include <stdlib.h>
 #include <void.h>
@@ -28,6 +31,8 @@ FILE *stderr = &g_stderr;
  * freestanding (no malloc dependency for the common case). */
 static FILE g_files[16];
 static int  g_file_used[16];
+static int g_tmp_unlink[16];
+static char g_tmp_path[16][32];
 
 FILE *fopen(const char *path, const char *mode) {
     int fd;
@@ -49,6 +54,7 @@ FILE *fopen(const char *path, const char *mode) {
         f->cnt = 0;
         f->ptr = f->buf;
         f->eof = 0;
+        g_tmp_unlink[i] = 0;
         return f;
     }
     (void)sys_close(fd);
@@ -56,6 +62,38 @@ FILE *fopen(const char *path, const char *mode) {
 }
 
 int fileno(FILE *f) { return f ? f->fd : -1; }
+
+FILE *fdopen(int fd, const char *mode) {
+    (void)mode;
+    for (int i = 0; i < 16; i++) {
+        if (g_file_used[i]) continue;
+        g_file_used[i] = 1;
+        g_files[i].fd = fd;
+        g_files[i].cnt = 0;
+        g_files[i].ptr = g_files[i].buf;
+        g_files[i].eof = 0;
+        g_tmp_unlink[i] = 0;
+        return &g_files[i];
+    }
+    return 0;
+}
+
+FILE *tmpfile(void) {
+    static unsigned seq;
+    char path[32] = "/tmp/osh000000";
+    for (unsigned attempt=0; attempt<1000; attempt++) {
+        unsigned v=seq++;
+        for (int i=0;i<6;i++) { path[13-i]=(char)('0'+v%10); v/=10; }
+        int fd=(int)sys_open(path,O_RDWR|O_CREAT|O_EXCL);
+        if(fd<0) continue;
+        FILE*f=fdopen(fd,"w+");
+        if(!f){(void)sys_close(fd);(void)sys_unlink(path);return 0;}
+        for(int i=0;i<16;i++)if(f==&g_files[i]){g_tmp_unlink[i]=1;strcpy(g_tmp_path[i],path);}
+        return f;
+    }
+    return 0;
+}
+
 
 int fflush(FILE *f) {
     (void)f;                 /* output is unbuffered */
@@ -66,9 +104,23 @@ int fclose(FILE *f) {
     if (!f) return EOF;
     if (f->fd > 2) (void)sys_close(f->fd);
     for (int i = 0; i < 16; i++)
-        if (f == &g_files[i]) g_file_used[i] = 0;
+        if (f == &g_files[i]) { if(g_tmp_unlink[i]) (void)sys_unlink(g_tmp_path[i]); g_file_used[i] = 0; g_tmp_unlink[i] = 0; }
     return 0;
 }
+
+size_t fread(void *p, size_t z, size_t n, FILE *f) {
+    if (!f || (z && n > (size_t)-1 / z)) return 0;
+    size_t bytes = z * n, done = 0;
+    while (done < bytes) { long r = sys_read(f->fd, (char *)p + done, bytes - done); if (r <= 0) { if (r == 0) f->eof = 1; break; } done += (size_t)r; }
+    return z ? done / z : 0;
+}
+size_t fwrite(const void *p, size_t z, size_t n, FILE *f) {
+    if (!f || (z && n > (size_t)-1 / z)) return 0;
+    size_t bytes = z * n, done = 0;
+    while (done < bytes) { long r = sys_write(f->fd, (const char *)p + done, bytes - done); if (r <= 0) break; done += (size_t)r; }
+    return z ? done / z : 0;
+}
+void rewind(FILE *f) { if (f) { (void)sys_lseek(f->fd, 0, SEEK_SET); f->cnt=0; f->ptr=f->buf; f->eof=0; } }
 
 /* ── input ───────────────────────────────────────────────────────────── */
 
@@ -134,6 +186,63 @@ char *fgets(char *buf, int n, FILE *f) {
 }
 
 /* ── formatted output ────────────────────────────────────────────────── */
+
+typedef struct {
+    char  *buf;
+    size_t size;
+    size_t written;
+    char   scratch[64];
+} VsnpCtx;
+
+static int vsnp_flush(Fmt *f) {
+    VsnpCtx *ctx = (VsnpCtx *)f->farg;
+    size_t n = (size_t)((char *)f->to - (char *)f->start);
+    if (ctx->buf && ctx->size && ctx->written + 1 < ctx->size) {
+        size_t avail = ctx->size - 1 - ctx->written;
+        size_t copy = n < avail ? n : avail;
+        memcpy(ctx->buf + ctx->written, f->start, copy);
+        ctx->written += copy;
+    }
+    f->to = f->start;
+    return 1;
+}
+
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
+    VsnpCtx ctx = { .buf = buf, .size = size, .written = 0 };
+    Fmt f;
+    memset(&f, 0, sizeof f);
+    f.start = ctx.scratch;
+    f.to = ctx.scratch;
+    f.stop = ctx.scratch + sizeof(ctx.scratch);
+    f.flush = vsnp_flush;
+    f.farg = &ctx;
+    va_copy(f.args, ap);
+    fmtlocaleinit(&f, 0, 0, 0);
+    int n = dofmt(&f, (char *)fmt);
+    va_end(f.args);
+    if (n >= 0) vsnp_flush(&f);
+    if (buf && size) buf[ctx.written < size ? ctx.written : size - 1] = 0;
+    return n;
+}
+int snprintf(char *buf, size_t size, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt); int n = vsnprintf(buf, size, fmt, ap); va_end(ap); return n;
+}
+int sscanf(const char *s, const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt); int n = 0;
+    while (*fmt) {
+        if (*fmt != '%') { if (*s != *fmt) break; s++; fmt++; continue; }
+        fmt++;
+        if (*fmt == '%') { if (*s != '%') break; s++; fmt++; continue; }
+        int width = 0; while (*fmt >= '0' && *fmt <= '9') width = width * 10 + *fmt++ - '0';
+        while (*s == ' ' || *s == '\t' || *s == '\n') s++;
+        char c = *fmt++;
+        if (c == 's') { char *d=va_arg(ap,char*); int i=0; while(*s&&*s!=' '&&*s!='\t'&&*s!='\n'&&(!width||i<width))d[i++]=*s++; d[i]=0; if(!i)break; n++; }
+        else if (c == 'c') { char *d=va_arg(ap,char*); if(!*s)break; int k=width?width:1; while(k--&&*s)*d++=*s++; n++; }
+        else if (c == 'p' || c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'o') { char *e; int b=c=='x'||c=='p'?16:c=='o'?8:10; long v=strtol(s,&e,b); if(e==s)break; s=e; if(c=='p')*va_arg(ap,void**)=(void*)(unsigned long)v; else if(c=='u')*va_arg(ap,unsigned*)=(unsigned)v; else *va_arg(ap,int*)=(int)v; n++; }
+        else break;
+    }
+    va_end(ap); return n;
+}
 
 int vfprintf(FILE *f, const char *fmt, va_list ap) {
     if (!f) return EOF;
